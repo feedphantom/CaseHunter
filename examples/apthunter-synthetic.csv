@@ -1,0 +1,2 @@
+Nombre,ID ATT&CK,Alias,Países,Sectores,Tácticas,Técnicas,Malware,Herramientas,Campañas,MITRE,Descripción
+DEMO Synthetic Actor,SYNTHETIC-001,Fictional,None,Training,Training,Training,None,None,Synthetic exercise,https://example.com,Invented actor for demonstrating explicit APTHunter column mapping; no real attribution

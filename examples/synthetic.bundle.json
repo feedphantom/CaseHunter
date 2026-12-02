@@ -1,0 +1,23 @@
+{
+  "schema": "hunter.bundle/v1",
+  "producer": "SyntheticExample",
+  "exported_at": "2026-01-20T12:00:00+00:00",
+  "findings": [
+    {
+      "id": "synthetic-observation-001",
+      "title": "DEMO · Synthetic domain observation",
+      "summary": "Fictional data for local training. This is not a real indicator or an attribution claim.",
+      "source": "Synthetic fixture",
+      "source_url": "https://example.com",
+      "observed_at": "2026-01-20T12:00:00+00:00",
+      "event_at": "2026-01-19T10:00:00+00:00",
+      "entity_values": ["example.test"],
+      "severity": "info",
+      "kind": "synthetic_example",
+      "evidence": {"synthetic": true, "description": "Invented observation for demonstration"}
+    }
+  ],
+  "entities": [
+    {"type": "domain", "value": "example.test", "label": "Synthetic domain"}
+  ]
+}

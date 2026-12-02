@@ -1,0 +1,382 @@
+"""CaseHunter: a local, offline-first case workspace."""
+
+from __future__ import annotations
+
+import csv
+import json
+import math
+import sqlite3
+
+import streamlit as st
+
+from hunter_common import load_bundle, safe_web_url, setup_page, t, utc_now
+from casehunter.interchange import MAX_UPLOAD, export_bundle, export_csv, export_html, mapped_bundle, read_legacy, timeline
+from casehunter.storage import CONFIDENCES, ENTITY_TYPES, PRIORITIES, SEVERITIES, STATUSES, VALIDATIONS, Store, data_path
+from casehunter.graph import render_graph
+from casehunter.inbox import index_cases, process_inbox
+from hunter_osint import render_enrichment
+
+
+def sync_workspace(store, *, reindex=True):
+    """The local bridge is optional until the suite launcher installs it."""
+    try:
+        result = process_inbox(store)
+        if reindex:
+            index_cases(store)
+        return result
+    except ImportError:
+        return {'delivered': 0, 'added': 0, 'skipped': 0, 'errors': []}
+    except (ValueError, OSError, sqlite3.Error) as error:
+        st.sidebar.warning(t('No se pudo sincronizar el inbox o índice local: ', 'Local inbox or index sync failed: ') + str(error))
+        return {'delivered': 0, 'added': 0, 'skipped': 0, 'errors': []}
+
+
+@st.fragment(run_every='5s')
+def poll_inbox(store):
+    result = sync_workspace(store, reindex=False)
+    if result['delivered']:
+        st.session_state['flash'] = t(f"Inbox: {result['added']} hallazgos nuevos, {result['skipped']} duplicados.", f"Inbox: {result['added']} new findings, {result['skipped']} duplicates.")
+        st.rerun()
+    if result['errors']:
+        st.warning(t('Envíos retenidos con error: ', 'Deliveries retained with errors: ') + '; '.join(item['detail'] for item in result['errors']))
+
+
+def label(value: str) -> str:
+    values = {
+        "open": ("Abierto", "Open"), "in_progress": ("En curso", "In progress"), "closed": ("Cerrado", "Closed"),
+        "info": ("Informativo", "Informational"), "low": ("Bajo", "Low"), "medium": ("Medio", "Medium"), "high": ("Alto", "High"), "critical": ("Crítico", "Critical"),
+        "unknown": ("Sin valorar", "Unassessed"), "unverified": ("Sin verificar", "Unverified"), "corroborated": ("Corroborado por analista", "Analyst corroborated"), "disputed": ("Cuestionado", "Disputed"),
+        "domain": ("Dominio", "Domain"), "ip": ("Dirección IP", "IP address"), "organization": ("Organización", "Organization"), "actor": ("Actor", "Actor"), "url": ("URL", "URL"), "hash": ("Hash", "Hash"),
+        "keyword": ("Palabra clave", "Keyword"), "cve": ("CVE", "CVE"), "product": ("Producto", "Product"), "technique": ("Técnica", "Technique"), "other": ("Otro", "Other"),
+        "threat-actor": ("Actor de amenaza (etiqueta de fuente)", "Threat actor (source label)"), "malware": ("Malware (etiqueta de fuente)", "Malware (source label)"), "email": ("Correo electrónico", "Email"), "username": ("Nombre de usuario", "Username"),
+        "event_at": ("Fecha del evento", "Event time"), "observed_at": ("Fecha de observación", "Observation time"), "note": ("Nota", "Note"),
+    }
+    return t(*values[value]) if value in values else value
+
+
+def fail(error):
+    st.error(t("No se ha guardado el cambio. ", "The change was not saved. ") + str(error))
+
+
+def done(message, case_id=None, reset=False):
+    st.session_state["flash"] = message
+    if case_id:
+        st.session_state["pending_case"] = case_id
+    if reset:
+        st.session_state["selection_reset"] = True
+    st.rerun()
+
+
+def split_values(value):
+    return list(dict.fromkeys(part.strip() for part in value.split(",") if part.strip()))
+
+
+def finding_form(store, case_id):
+    with st.expander(t("Añadir hallazgo manual", "Add a manual finding")):
+        st.caption(t("Separa la evidencia, la severidad y tu valoración. No se realiza atribución ni validación automática.", "Keep evidence, severity and your assessment separate. No automatic attribution or validation is performed."))
+        with st.form("manual_finding_" + case_id, clear_on_submit=True):
+            title = st.text_input(t("Título del hallazgo", "Finding title"), max_chars=500)
+            summary = st.text_area(t("Descripción / observación", "Description / observation"))
+            left, right = st.columns(2)
+            source = left.text_input(t("Nombre de la fuente", "Source name"))
+            source_url = right.text_input(t("URL de la fuente (opcional, http/https)", "Source URL (optional, http/https)"))
+            left, right = st.columns(2)
+            observed = left.text_input(t("Observado en · ISO 8601 con zona horaria", "Observed at · ISO 8601 with timezone"), value=utc_now())
+            event = right.text_input(t("Evento en · opcional, ISO 8601 con zona horaria", "Event at · optional, ISO 8601 with timezone"), placeholder="2026-01-15T10:00:00+00:00")
+            a, b, c = st.columns(3)
+            severity = a.selectbox(t("Severidad", "Severity"), SEVERITIES, format_func=label)
+            confidence = b.selectbox(t("Confianza del analista", "Analyst confidence"), CONFIDENCES, format_func=label)
+            validation = c.selectbox(t("Estado de validación", "Validation status"), VALIDATIONS, format_func=label)
+            kind = st.text_input(t("Tipo de hallazgo", "Finding kind"), value="manual")
+            entities = st.text_input(t("Valores de entidades, separados por punto y coma", "Entity values, separated by semicolons"))
+            evidence_text = st.text_area(t("Evidencia estructurada · objeto JSON", "Structured evidence · JSON object"), value="{}", height=100)
+            if st.form_submit_button(t("Guardar hallazgo", "Save finding"), type="primary"):
+                try:
+                    evidence = json.loads(evidence_text)
+                    store.add_finding(case_id, title=title, summary=summary, source=source, source_url=source_url, observed_at=observed, event_at=event, entity_values=[x.strip() for x in entities.split(";") if x.strip()], severity=severity, confidence=confidence, validation=validation, kind=kind, evidence=evidence)
+                    done(t("Hallazgo guardado.", "Finding saved."))
+                except (ValueError, TypeError, sqlite3.Error) as error:
+                    fail(error)
+
+
+def findings_view(store, case_id):
+    finding_form(store, case_id)
+    a, b, c = st.columns([2, 1, 1])
+    search = a.text_input(t("Buscar en hallazgos", "Search findings"), key="finding_search_" + case_id)
+    severity = b.selectbox(t("Filtrar severidad", "Filter severity"), [""] + list(SEVERITIES), format_func=lambda value: label(value) if value else t("Todas", "All"))
+    validation = c.selectbox(t("Filtrar validación", "Filter validation"), [""] + list(VALIDATIONS), format_func=lambda value: label(value) if value else t("Todos", "All"))
+    rows = store.list_findings(case_id, search, severity, validation)
+    st.caption(t(f"{len(rows)} hallazgos coincidentes", f"{len(rows)} matching findings"))
+    if not rows:
+        st.info(t("No hay hallazgos para estos filtros.", "No findings match these filters."))
+        return
+    st.dataframe([{t("Título", "Title"): row["title"], t("Severidad", "Severity"): label(row["severity"]), t("Validación", "Validation"): label(row["validation"]), t("Procedencia", "Provenance"): row["producer"], "observed_at": row["observed_at"], "event_at": row["event_at"]} for row in rows], hide_index=True, width="stretch")
+    pages = math.ceil(len(rows) / 10)
+    page = st.selectbox(t("Página de detalles", "Details page"), list(range(1, pages + 1)), key="finding_page_" + case_id)
+    for row in rows[(page - 1) * 10:page * 10]:
+        with st.expander(row["title"]):
+            st.text(row["summary"])
+            st.caption(t("Fuente", "Source") + ": " + row["source"])
+            if safe_web_url(row["source_url"]):
+                st.link_button(t("Abrir fuente", "Open source"), safe_web_url(row["source_url"]))
+            st.text("event_at: " + (row["event_at"] or "—") + "\nobserved_at: " + row["observed_at"])
+            st.text(t("Entidades: ", "Entities: ") + "; ".join(row["entity_values"]))
+            st.caption(t("Procedencia: ", "Provenance: ") + row["producer"] + " · " + (row["external_id"] or row["id"]))
+            if row["imported_at"]:
+                st.caption(t("Importado en: ", "Imported at: ") + row["imported_at"])
+            st.json(row["evidence"], expanded=False)
+            with st.form("review_" + row["id"]):
+                a, b = st.columns(2)
+                confidence = a.selectbox(t("Confianza", "Confidence"), CONFIDENCES, index=CONFIDENCES.index(row["confidence"]), format_func=label)
+                validation = b.selectbox(t("Validación", "Validation"), VALIDATIONS, index=VALIDATIONS.index(row["validation"]), format_func=label)
+                if st.form_submit_button(t("Guardar valoración", "Save assessment")):
+                    try:
+                        store.update_finding_review(case_id, row["id"], confidence, validation)
+                        done(t("Valoración guardada.", "Assessment saved."))
+                    except (ValueError, sqlite3.Error) as error:
+                        fail(error)
+
+
+def entities_view(store, case_id):
+    st.caption(t("Un vínculo representa una anotación del analista; no demuestra causalidad ni atribución.", "A link is an analyst annotation; it does not prove causation or attribution."))
+    with st.expander(t('Grafo interactivo de entidades, vínculos y hallazgos', 'Interactive graph of entities, links and findings'), expanded=True):
+        import streamlit.components.v1 as components
+        query = st.text_input(t('Buscar en todo el grafo (incluye vecinos directos)', 'Search the complete graph (includes direct neighbors)'), key='graph_query_' + case_id)
+        components.html(render_graph(store.snapshot(case_id), st.session_state.get('ui_language', 'es'), query=query), height=680, scrolling=True)
+    values = [row['value'] for row in store.list_entities(case_id)]
+    values.extend(value for row in store.list_findings(case_id) for value in row['entity_values'])
+    render_enrichment(values, key='case_osint_' + case_id, language=st.session_state.get('ui_language', 'es'), store=store, case_id=case_id)
+    with st.form("entity_" + case_id, clear_on_submit=True):
+        a, b, c = st.columns([1, 2, 2])
+        entity_type = a.selectbox(t("Tipo de entidad", "Entity type"), ENTITY_TYPES, format_func=label)
+        value = b.text_input(t("Valor", "Value"))
+        entity_label = c.text_input(t("Etiqueta / contexto", "Label / context"))
+        if st.form_submit_button(t("Añadir entidad", "Add entity")):
+            try:
+                store.add_entity(case_id, entity_type, value, entity_label)
+                done(t("Entidad guardada; los duplicados se conservan una sola vez.", "Entity saved; duplicates are stored once."))
+            except (ValueError, sqlite3.Error) as error:
+                fail(error)
+    entities = store.list_entities(case_id)
+    if entities:
+        st.dataframe([{t("Tipo", "Type"): label(row["type"]), t("Valor", "Value"): row["value"], t("Contexto", "Context"): row["label"]} for row in entities], hide_index=True, width="stretch")
+    else:
+        st.info(t("Añade las entidades relevantes para este expediente.", "Add the entities relevant to this case."))
+    if len(entities) >= 2:
+        names = {row["id"]: row["value"] + " (" + label(row["type"]) + ")" for row in entities}
+        with st.form("link_" + case_id, clear_on_submit=True):
+            a, b = st.columns(2)
+            source = a.selectbox(t("Entidad de origen", "Source entity"), list(names), format_func=names.get)
+            target = b.selectbox(t("Entidad de destino", "Target entity"), list(names), index=1, format_func=names.get)
+            relation = st.text_input(t("Relación y justificación", "Relationship and rationale"))
+            if st.form_submit_button(t("Guardar vínculo", "Save link")):
+                try:
+                    store.add_link(case_id, source, target, relation)
+                    done(t("Vínculo guardado.", "Link saved."))
+                except (ValueError, sqlite3.Error) as error:
+                    fail(error)
+    links = store.list_links(case_id)
+    if links:
+        st.dataframe([{t("Origen", "Source"): row["source_value"], t("Relación", "Relationship"): row["relation"], t("Destino", "Target"): row["target_value"]} for row in links], hide_index=True, width="stretch")
+
+
+def notes_view(store, case_id):
+    with st.form("note_" + case_id, clear_on_submit=True):
+        body = st.text_area(t("Nueva nota del analista", "New analyst note"), height=140)
+        if st.form_submit_button(t("Guardar nota fechada", "Save dated note"), type="primary"):
+            try:
+                store.add_note(case_id, body)
+                done(t("Nota guardada.", "Note saved."))
+            except (ValueError, sqlite3.Error) as error:
+                fail(error)
+    notes = store.list_notes(case_id)
+    if not notes:
+        st.info(t("Todavía no hay notas.", "There are no notes yet."))
+    for row in notes:
+        st.caption(row["created_at"])
+        st.text(row["body"])
+        st.divider()
+
+
+def import_view(store, case_id):
+    st.caption(t("Nada se importa hasta pulsar el botón de confirmación. Los ficheros se leen localmente y no se descargan sus URLs.", "Nothing is imported until you press the confirmation button. Files are read locally and their URLs are not downloaded."))
+    mode = st.radio(t("Formato de entrada", "Input format"), ["bundle", "legacy"], format_func=lambda value: "hunter.bundle/v1" if value == "bundle" else t("JSON/CSV de APTHunter, InfoHunter u otra fuente · mapeo explícito", "APTHunter, InfoHunter or other JSON/CSV · explicit mapping"))
+    upload = st.file_uploader(t("Archivo JSON o CSV · máximo 10 MB", "JSON or CSV file · maximum 10 MB"), type=["json"] if mode == "bundle" else ["json", "csv"], key="upload_" + mode + case_id)
+    if upload is None:
+        return
+    raw = upload.getvalue()
+    if len(raw) > MAX_UPLOAD:
+        st.error(t("El archivo supera 10 MB.", "The file exceeds 10 MB."))
+        return
+    try:
+        if mode == "bundle":
+            bundle = load_bundle(raw)
+        else:
+            st.info(t("No se presupone que los formatos anteriores de APTHunter o InfoHunter compartan un contrato. Selecciona las columnas y revisa la vista previa.", "Previous APTHunter or InfoHunter exports are not assumed to share a contract. Select columns and review the preview."))
+            extension = upload.name.rsplit(".", 1)[-1].lower()
+            record_key = ""
+            if extension == "json":
+                root = json.loads(raw.decode("utf-8-sig"))
+                if isinstance(root, dict):
+                    keys = [key for key, value in root.items() if isinstance(value, list)]
+                    if not keys:
+                        raise ValueError(t("El objeto JSON no tiene ninguna lista de registros.", "The JSON object has no record arrays."))
+                    record_key = st.selectbox(t("Clave que contiene los registros", "Key containing records"), keys)
+            rows = read_legacy(raw, extension, record_key)
+            if not rows:
+                st.info(t("El archivo no contiene registros.", "The file contains no records."))
+                return
+            columns = sorted({str(key) for row in rows for key in row})
+            st.dataframe(rows[:10], hide_index=True, width="stretch")
+            preset = st.selectbox(t("Plantilla de columnas (revisable)", "Column preset (reviewable)"), ["generic", "APTHunter", "InfoHunter"], format_func=lambda value: t("Genérica", "Generic") if value == "generic" else value)
+            producer = st.text_input(t("Procedencia para esta importación", "Producer for this import"), value=preset if preset != "generic" else "legacy/" + upload.name.rsplit(".", 1)[0], max_chars=120, key="legacy_producer_" + preset + case_id + upload.name)
+            st.caption(t("Título obligatorio. Entidades: valores separados por punto y coma. Severidad: info/low/medium/high/critical. Fechas ISO 8601 con zona horaria. Sin fecha de observación se utiliza la hora de importación; sin ID se calcula un hash del registro.", "Title is required. Entities: semicolon-separated values. Severity: info/low/medium/high/critical. Dates: ISO 8601 with timezone. Missing observation time uses import time; missing ID uses a hash of the record."))
+            mapping = {}
+            layout = st.columns(3)
+            fields = [("title", t("Título *", "Title *")), ("summary", t("Descripción", "Summary")), ("source", t("Fuente", "Source")), ("source_url", "URL"), ("id", "ID"), ("observed_at", "observed_at"), ("event_at", "event_at"), ("severity", t("Severidad", "Severity")), ("entity_values", t("Entidades", "Entities")), ("kind", t("Tipo", "Kind"))]
+            apt_columns = {"title": "Nombre", "id": "ID ATT&CK", "summary": "Descripción", "source_url": "MITRE"}
+            for index, (field, name) in enumerate(fields):
+                options = [""] + columns
+                candidate = apt_columns.get(field, field) if preset == "APTHunter" else field
+                mapping[field] = layout[index % 3].selectbox(name, options, index=options.index(candidate) if candidate in options else 0, key="map_" + preset + field + case_id + upload.name, format_func=lambda value: value or t("Sin columna", "No column"))
+            if not mapping["title"]:
+                st.info(t("Selecciona la columna de título para generar la previsualización.", "Select a title column to generate the preview."))
+                return
+            bundle = mapped_bundle(rows, mapping, producer)
+        # Full CaseHunter validation is performed before the confirmation button appears.
+        for finding in bundle["findings"]:
+            store._finding({**finding, "confidence": "unknown", "validation": "unverified"})
+        st.subheader(t("Previsualización", "Preview"))
+        st.text(t("Procedencia: ", "Producer: ") + bundle["producer"])
+        st.caption(t(f"{len(bundle['findings'])} hallazgos · {len(bundle.get('entities', []))} entidades", f"{len(bundle['findings'])} findings · {len(bundle.get('entities', []))} entities"))
+        st.dataframe([{key: row.get(key, "") for key in ("id", "title", "source", "severity", "observed_at", "event_at")} for row in bundle["findings"][:50]], hide_index=True, width="stretch")
+        with st.expander(t("Ver JSON normalizado (primeros 5 hallazgos)", "Show normalized JSON (first 5 findings)")):
+            st.json({**bundle, "findings": bundle["findings"][:5]}, expanded=False)
+        st.warning(t("La deduplicación usa procedencia + ID dentro de este expediente. Reimportar no sobrescribe la evidencia ni la valoración existente. Todos los nuevos hallazgos quedarán sin verificar y con confianza sin valorar.", "Deduplication uses producer + ID within this case. Reimporting does not overwrite existing evidence or assessments. All new findings will be unverified with unassessed confidence."))
+        if st.button(t("Confirmar e importar en este expediente", "Confirm and import into this case"), type="primary", key="confirm_import_" + case_id):
+            result = store.import_bundle(case_id, bundle)
+            done(t(f"Importación completada: {result['added']} nuevos, {result['skipped']} duplicados omitidos.", f"Import complete: {result['added']} new, {result['skipped']} duplicates skipped."))
+    except (ValueError, TypeError, KeyError, UnicodeError, RecursionError, csv.Error, sqlite3.Error) as error:
+        fail(error)
+
+
+def main():
+    setup_page("CaseHunter", t("Expedientes, evidencia y seguimiento de investigaciones en un espacio local.", "Cases, evidence and investigation tracking in a local workspace."), "🗂️")
+    try:
+        store = Store()
+    except (OSError, sqlite3.Error) as error:
+        st.error(t("No se puede abrir el almacén local: ", "Cannot open local storage: ") + str(error))
+        st.stop()
+    result = sync_workspace(store)
+    if result['delivered']:
+        st.success(t(f"Inbox: {result['added']} hallazgos nuevos; {result['skipped']} duplicados omitidos.", f"Inbox: {result['added']} new findings; {result['skipped']} duplicates skipped."))
+    if result['errors']:
+        st.warning(t('Envíos retenidos con error: ', 'Deliveries retained with errors: ') + '; '.join(item['detail'] for item in result['errors']))
+    poll_inbox(store)
+    if message := st.session_state.pop("flash", ""):
+        st.success(message)
+    with st.sidebar.expander(t("Nuevo expediente", "New case")):
+        with st.form("new_case", clear_on_submit=True):
+            title = st.text_input(t("Título", "Title"), max_chars=300)
+            description = st.text_area(t("Descripción inicial", "Initial description"))
+            priority = st.selectbox(t("Prioridad inicial", "Initial priority"), PRIORITIES, index=1, format_func=label)
+            tags = st.text_input(t("Etiquetas separadas por comas", "Comma-separated tags"))
+            if st.form_submit_button(t("Crear expediente", "Create case"), type="primary"):
+                try:
+                    case_id = store.create_case(title, description, priority, split_values(tags))
+                    done(t("Expediente creado.", "Case created."), case_id)
+                except (ValueError, sqlite3.Error) as error:
+                    fail(error)
+    if st.sidebar.button(t("Crear demo con datos sintéticos", "Create a synthetic demo"), width="stretch"):
+        try:
+            done(t("Demo creada con datos exclusivamente sintéticos.", "Demo created with synthetic data only."), store.create_demo())
+        except (ValueError, sqlite3.Error) as error:
+            fail(error)
+    cases = store.list_cases()
+    if not cases:
+        st.info(t("Crea tu primer expediente en el panel lateral o explora una demo sintética.", "Create your first case in the sidebar or explore a synthetic demo."))
+        st.caption(t("CaseHunter trabaja con archivos locales. No consulta fuentes externas al arrancar.", "CaseHunter works with local files. It does not query external sources at startup."))
+        return
+    by_id = {row["id"]: row for row in cases}
+    requested_case = st.query_params.get('case_id', '')
+    if requested_case and requested_case != st.session_state.get('last_case_query'):
+        st.session_state['last_case_query'] = requested_case
+        if requested_case in by_id:
+            st.session_state['pending_case'] = requested_case
+        else:
+            st.warning(t('El expediente del enlace ya no existe.', 'The linked case no longer exists.'))
+    if pending := st.session_state.pop("pending_case", None):
+        st.session_state["case_selector"] = pending
+    if st.session_state.pop("selection_reset", False) or st.session_state.get("case_selector") not in by_id:
+        st.session_state["case_selector"] = cases[0]["id"]
+    case_id = st.sidebar.selectbox(t("Expediente activo", "Active case"), list(by_id), key="case_selector", format_func=lambda value: by_id[value]["title"] + " · " + label(by_id[value]["status"]))
+    st.sidebar.caption(t("Almacenamiento local", "Local storage"))
+    st.sidebar.code(str(data_path()), language=None)
+    case = by_id[case_id]
+    snapshot = store.snapshot(case_id)
+    a, b, c, d = st.columns(4)
+    a.metric(t("Estado", "Status"), label(case["status"]))
+    b.metric(t("Prioridad", "Priority"), label(case["priority"]))
+    c.metric(t("Hallazgos", "Findings"), len(snapshot["findings"]))
+    d.metric(t("Entidades", "Entities"), len(snapshot["entities"]))
+    st.subheader(case["title"])
+    if "demo" in case["tags"]:
+        st.info(t("DEMO: todos los datos de este expediente son sintéticos.", "DEMO: all data in this case is synthetic."))
+    tabs = st.tabs([t("Expediente", "Case"), t("Hallazgos", "Findings"), t("Entidades", "Entities"), t("Notas", "Notes"), t("Cronología", "Timeline"), t("Importar", "Import"), t("Exportar", "Export")])
+    with tabs[0]:
+        with st.form("edit_case_" + case_id):
+            title = st.text_input(t("Título del expediente", "Case title"), value=case["title"], max_chars=300)
+            description = st.text_area(t("Descripción del expediente", "Case description"), value=case["description"], height=150)
+            a, b = st.columns(2)
+            status = a.selectbox(t("Estado del expediente", "Case status"), STATUSES, index=STATUSES.index(case["status"]), format_func=label)
+            priority = b.selectbox(t("Prioridad del expediente", "Case priority"), PRIORITIES, index=PRIORITIES.index(case["priority"]), format_func=label)
+            tags = st.text_input(t("Etiquetas", "Tags"), value=", ".join(case["tags"]))
+            if st.form_submit_button(t("Guardar expediente", "Save case"), type="primary"):
+                try:
+                    store.update_case(case_id, title, description, status, priority, split_values(tags))
+                    done(t("Expediente actualizado.", "Case updated."))
+                except (ValueError, sqlite3.Error) as error:
+                    fail(error)
+        st.caption(t("Creado: ", "Created: ") + case["created_at"] + " · " + t("Actualizado: ", "Updated: ") + case["updated_at"])
+        if case["closed_at"]:
+            st.caption(t("Cerrado: ", "Closed: ") + case["closed_at"])
+        with st.expander(t("Eliminar expediente y su contenido", "Delete case and its contents")):
+            st.warning(t("Esta acción elimina el expediente, sus hallazgos, entidades, vínculos y notas. Exporta antes cualquier contenido que necesites conservar.", "This deletes the case, its findings, entities, links and notes. Export any content you need to keep first."))
+            with st.form("delete_" + case_id):
+                confirmation = st.text_input(t("Escribe el título exacto para confirmar", "Type the exact title to confirm"))
+                if st.form_submit_button(t("Eliminar definitivamente", "Delete permanently")):
+                    try:
+                        store.delete_case(case_id, confirmation)
+                        done(t("Expediente eliminado.", "Case deleted."), reset=True)
+                    except (ValueError, sqlite3.Error) as error:
+                        fail(error)
+    with tabs[1]:
+        findings_view(store, case_id)
+    with tabs[2]:
+        entities_view(store, case_id)
+    with tabs[3]:
+        notes_view(store, case_id)
+    with tabs[4]:
+        st.caption(t("event_at indica cuándo sucedió el evento; observed_at, cuándo se observó. Se muestran por separado y las notas usan su fecha de creación.", "event_at records when the event occurred; observed_at records when it was observed. They are shown separately; notes use their creation time."))
+        search = st.text_input(t("Buscar en la cronología", "Search timeline"), key="timeline_search_" + case_id)
+        kinds = st.multiselect(t("Tipos de entrada", "Entry types"), ["event_at", "observed_at", "note"], default=["event_at", "observed_at", "note"], format_func=label)
+        events = [row for row in timeline(snapshot, search) if row["type"] in kinds]
+        st.dataframe([{t("Fecha", "Date"): row["date"], t("Tipo", "Type"): label(row["type"]), t("Contenido", "Content"): row["title"], t("Procedencia", "Provenance"): row["source"]} for row in events], hide_index=True, width="stretch")
+    with tabs[5]:
+        import_view(store, case_id)
+    with tabs[6]:
+        st.caption(t("El informe HTML es autónomo y no carga recursos externos. El CSV neutraliza fórmulas. El bundle permite trasladar hallazgos y entidades entre las aplicaciones de la suite.", "The HTML report is standalone and loads no external resources. CSV formulas are neutralized. The bundle transfers findings and entities between suite applications."))
+        language = st.selectbox(t("Idioma del informe HTML", "HTML report language"), ["es", "en"], index=0 if st.session_state.get("ui_language") == "es" else 1, format_func=lambda value: "Español" if value == "es" else "English")
+        try:
+            a, b, c = st.columns(3)
+            a.download_button(t("Descargar informe HTML", "Download HTML report"), export_html(snapshot, language), file_name="casehunter-" + case_id[:8] + ".html", mime="text/html", width="stretch")
+            b.download_button(t("Descargar bundle JSON", "Download JSON bundle"), export_bundle(snapshot), file_name="casehunter-" + case_id[:8] + ".json", mime="application/json", width="stretch")
+            c.download_button(t("Descargar hallazgos CSV", "Download findings CSV"), export_csv(snapshot), file_name="casehunter-" + case_id[:8] + ".csv", mime="text/csv", width="stretch")
+        except (ValueError, TypeError) as error:
+            fail(error)
+        st.info(t("Las notas, metadatos del expediente y vínculos también se incluyen como extensiones en el JSON y en el informe HTML. Al importar un bundle se incorporan hallazgos y entidades; no se fusionan expedientes, notas ni vínculos.", "Notes, case metadata and links are also included as JSON extensions and in the HTML report. Bundle import adds findings and entities; it does not merge cases, notes or links."))
+
+
+if __name__ == "__main__":
+    main()
+
