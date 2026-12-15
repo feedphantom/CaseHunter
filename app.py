@@ -365,7 +365,7 @@ def main():
     with tabs[5]:
         import_view(store, case_id)
     with tabs[6]:
-        st.caption(t("El informe HTML es autónomo y no carga recursos externos. El CSV neutraliza fórmulas. El bundle permite trasladar hallazgos y entidades entre las aplicaciones de la suite.", "The HTML report is standalone and loads no external resources. CSV formulas are neutralized. The bundle transfers findings and entities between suite applications."))
+        st.caption(t("El informe HTML es autónomo, imprimible (puedes guardarlo como PDF desde el navegador) y no carga recursos externos; incluye resumen, hallazgos, entidades, línea temporal y fuentes/procedencia, marcando con ⚠ lo sin verificar o cuestionado. El CSV neutraliza fórmulas. El bundle permite trasladar hallazgos y entidades entre las aplicaciones de la suite.", "The HTML report is standalone, printable (you can save it as PDF from the browser) and loads no external resources; it includes a summary, findings, entities, timeline and sources/provenance, marking unverified or disputed items with ⚠. CSV formulas are neutralized. The bundle transfers findings and entities between suite applications."))
         language = st.selectbox(t("Idioma del informe HTML", "HTML report language"), ["es", "en"], index=0 if st.session_state.get("ui_language") == "es" else 1, format_func=lambda value: "Español" if value == "es" else "English")
         try:
             a, b, c = st.columns(3)
