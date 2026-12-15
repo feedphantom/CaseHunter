@@ -4,6 +4,8 @@
 
 Local management of investigation cases for the Hunter suite. Stores evidence, entities, links, and notes in SQLite; distinguishes observations from conclusions and makes no automatic attributions. Interface available in Spanish and English.
 
+![CaseHunter with the synthetic demo case](assets/casehunter-overview.png)
+
 ## Part of the Hunter suite
 
 CaseHunter is one of six local-first CTI tools that exchange findings as `hunter.bundle/v1` bundles. The rest of the suite:
