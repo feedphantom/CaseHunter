@@ -117,30 +117,240 @@ def timeline(snapshot: dict, search: str = "") -> list[dict]:
 
 
 def export_html(snapshot: dict, language: str = "es") -> bytes:
+    """Build a standalone, printable HTML case report.
+
+    Every case-provided value is escaped, only validated HTTP(S) URLs become
+    links, and the document loads no scripts or external resources. Findings
+    that the analyst has not corroborated are marked in the summary, on the
+    finding itself, and in the timeline.
+    """
+    language = "es" if language == "es" else "en"
+
     def tr(es, en):
         return es if language == "es" else en
+
     def esc(value):
-        return html.escape(str(value), quote=True)
+        return html.escape("" if value is None else str(value), quote=True)
+
     def block(value):
         return f'<div class="text">{esc(value)}</div>'
+
     def link(value):
         url = safe_web_url(value) if isinstance(value, str) else ""
         return f'<a href="{esc(url)}" rel="noopener noreferrer" target="_blank">{esc(value)}</a>' if url else esc(value)
-    case = snapshot["case"]
-    content = [f'<h1>{esc(case["title"])}</h1>', block(case["description"]), f'<p>{esc(tr("Estado", "Status"))}: {esc(case["status"])} · {esc(tr("Prioridad", "Priority"))}: {esc(case["priority"])}</p>', f'<p>{esc(tr("Etiquetas", "Tags"))}: {esc(", ".join(case["tags"]))}</p>', f'<p>{esc(tr("Creado", "Created"))}: {esc(case["created_at"])} · {esc(tr("Actualizado", "Updated"))}: {esc(case["updated_at"])}</p>', f'<p class="muted">{esc(tr("Informe local. Las observaciones y relaciones no constituyen atribución automática. La confianza y la validación son valoraciones del analista.", "Local report. Observations and relations do not constitute automatic attribution. Confidence and validation are analyst assessments."))}</p>', f'<h2>{esc(tr("Hallazgos", "Findings"))} ({len(snapshot["findings"])})</h2>']
-    for row in snapshot["findings"]:
-        content.extend([f'<article><h3>{esc(row["title"])}</h3>', block(row["summary"]), f'<p>{esc(row["severity"])} · {esc(row["confidence"])} · {esc(row["validation"])} · {esc(row["kind"])}</p>', f'<p>{esc(tr("Fuente", "Source"))}: {esc(row["source"])} {link(row["source_url"])}</p>', f'<p>event_at: {esc(row["event_at"])} · observed_at: {esc(row["observed_at"])}</p>', f'<p>{esc(tr("Procedencia", "Provenance"))}: {esc(row["producer"])} · {esc(row.get("external_id") or row["id"])} · {esc(row["imported_at"])}</p>', f'<p>{esc(tr("Entidades", "Entities"))}: {esc(", ".join(row["entity_values"]))}</p>', f'<pre>{esc(json.dumps(row["evidence"], ensure_ascii=False, indent=2))}</pre></article>'])
-    content.append(f'<h2>{esc(tr("Entidades y vínculos", "Entities and links"))}</h2><ul>')
-    for row in snapshot["entities"]:
-        content.append(f'<li>{esc(row["type"])}: {link(row["value"]) if row["type"] == "url" else esc(row["value"])} — {esc(row["label"])}</li>')
-    for row in snapshot["links"]:
-        content.append(f'<li>{esc(row["source_value"])} → {esc(row["relation"])} → {esc(row["target_value"])}</li>')
-    content.append(f'</ul><h2>{esc(tr("Notas", "Notes"))}</h2>')
-    for row in snapshot["notes"]:
-        content.extend([f'<p class="muted">{esc(row["created_at"])}</p>', block(row["body"])])
-    content.append(f'<h2>{esc(tr("Cronología", "Timeline"))}</h2><ul>')
-    for row in timeline(snapshot):
-        content.append(f'<li>{esc(row["date"])} · {esc(row["type"])} · {esc(row["title"])}</li>')
-    content.append('</ul>')
-    document = '<!doctype html><html lang="' + esc(language) + '"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; style-src &#39;unsafe-inline&#39;; base-uri &#39;none&#39;; form-action &#39;none&#39;"><title>' + esc(case["title"]) + '</title><style>body{font:16px/1.6 system-ui,sans-serif;max-width:1000px;margin:40px auto;padding:0 24px;color:#192838}h1,h2,h3{line-height:1.2}article{border:1px solid #ccd5de;border-radius:8px;margin:20px 0;padding:20px}.text,pre{white-space:pre-wrap;overflow-wrap:anywhere}pre{background:#f2f5f8;padding:12px}.muted{color:#526071}a{color:#065eaa}li{overflow-wrap:anywhere}@media print{body{margin:0}article{break-inside:avoid}}</style></head><body>' + ''.join(content) + '</body></html>'
+
+    labels = {
+        "open": ("Abierto", "Open"), "in_progress": ("En curso", "In progress"), "closed": ("Cerrado", "Closed"),
+        "info": ("Informativo", "Informational"), "low": ("Bajo", "Low"), "medium": ("Medio", "Medium"),
+        "high": ("Alto", "High"), "critical": ("Crítico", "Critical"),
+        "unknown": ("Sin valorar", "Unassessed"), "unverified": ("Sin verificar", "Unverified"),
+        "corroborated": ("Corroborado por analista", "Analyst corroborated"), "disputed": ("Cuestionado", "Disputed"),
+        "domain": ("Dominio", "Domain"), "ip": ("Dirección IP", "IP address"),
+        "organization": ("Organización", "Organization"), "actor": ("Actor", "Actor"), "url": ("URL", "URL"),
+        "hash": ("Hash", "Hash"), "keyword": ("Palabra clave", "Keyword"), "cve": ("CVE", "CVE"),
+        "product": ("Producto", "Product"), "technique": ("Técnica", "Technique"), "other": ("Otro", "Other"),
+        "threat-actor": ("Actor de amenaza (etiqueta de fuente)", "Threat actor (source label)"),
+        "malware": ("Malware (etiqueta de fuente)", "Malware (source label)"),
+        "email": ("Correo electrónico", "Email"), "username": ("Nombre de usuario", "Username"),
+        "event_at": ("Fecha del evento", "Event time"), "observed_at": ("Fecha de observación", "Observation time"),
+        "note": ("Nota", "Note"),
+    }
+
+    def label(value):
+        pair = labels.get(value)
+        return tr(*pair) if pair else str(value or "—")
+
+    def validation_of(row):
+        # Anything not explicitly corroborated/disputed is shown as unverified:
+        # an unknown state must never look verified in a shared report.
+        value = row.get("validation")
+        return value if value in ("unverified", "corroborated", "disputed") else "unverified"
+
+    def badge(row):
+        state = validation_of(row)
+        text = {"unverified": tr("⚠ Sin verificar", "⚠ Unverified"),
+                "disputed": tr("⚠ Cuestionado", "⚠ Disputed"),
+                "corroborated": tr("✓ Corroborado por analista", "✓ Analyst corroborated")}[state]
+        return f'<span class="badge badge-{state}">{esc(text)}</span>'
+
+    case = snapshot.get("case") or {}
+    findings = snapshot.get("findings") or []
+    entities = snapshot.get("entities") or []
+    links = snapshot.get("links") or []
+    notes = snapshot.get("notes") or []
+    counts = {state: sum(1 for row in findings if validation_of(row) == state)
+              for state in ("unverified", "corroborated", "disputed")}
+
+    content = [
+        f'<header><p class="eyebrow">CaseHunter · {esc(tr("Informe de caso", "Case report"))}</p>',
+        f'<h1>{esc(case.get("title"))}</h1>',
+        f'<p class="muted">{esc(tr("Generado", "Generated"))}: {esc(utc_now())} · '
+        f'{esc(tr("Informe local y autónomo; no carga recursos externos.", "Standalone local report; it loads no external resources."))}</p></header>',
+    ]
+    if counts["unverified"] or counts["disputed"]:
+        warning = tr(
+            f'Atención: {counts["unverified"]} de {len(findings)} hallazgos están sin verificar'
+            + (f' y {counts["disputed"]} están cuestionados' if counts["disputed"] else "")
+            + '. Están marcados con ⚠ en este informe y no deben tratarse como hechos confirmados.',
+            f'Caution: {counts["unverified"]} of {len(findings)} findings are unverified'
+            + (f' and {counts["disputed"]} are disputed' if counts["disputed"] else "")
+            + '. They are marked with ⚠ in this report and must not be treated as confirmed facts.')
+        content.append(f'<p class="alert" role="note">{esc(warning)}</p>')
+
+    # --- Summary ---------------------------------------------------------
+    content.append(f'<section><h2>{esc(tr("Resumen", "Summary"))}</h2>')
+    if case.get("description"):
+        content.append(block(case["description"]))
+    else:
+        content.append(f'<p class="muted">{esc(tr("Sin descripción del expediente.", "No case description."))}</p>')
+    summary_rows = [
+        (tr("Estado", "Status"), label(case.get("status"))),
+        (tr("Prioridad", "Priority"), label(case.get("priority"))),
+        (tr("Etiquetas", "Tags"), ", ".join(case.get("tags") or []) or "—"),
+        (tr("Creado", "Created"), case.get("created_at") or "—"),
+        (tr("Actualizado", "Updated"), case.get("updated_at") or "—"),
+    ]
+    if case.get("closed_at"):
+        summary_rows.append((tr("Cerrado", "Closed"), case["closed_at"]))
+    content.append('<dl class="meta">' + "".join(
+        f'<div><dt>{esc(name)}</dt><dd>{esc(value)}</dd></div>' for name, value in summary_rows) + '</dl>')
+    content.append('<ul class="counts">' + "".join(
+        f'<li><strong>{esc(value)}</strong> {esc(name)}</li>' for name, value in (
+            (tr("hallazgos", "findings"), len(findings)),
+            (tr("sin verificar", "unverified"), counts["unverified"]),
+            (tr("corroborados por analista", "analyst corroborated"), counts["corroborated"]),
+            (tr("cuestionados", "disputed"), counts["disputed"]),
+            (tr("entidades", "entities"), len(entities)),
+            (tr("vínculos", "links"), len(links)),
+            (tr("notas", "notes"), len(notes)),
+        )) + '</ul>')
+    content.append(f'<p class="muted">{esc(tr("Las observaciones y relaciones no constituyen atribución automática. La confianza y la validación son valoraciones del analista.", "Observations and relations do not constitute automatic attribution. Confidence and validation are analyst assessments."))}</p></section>')
+
+    # --- Findings --------------------------------------------------------
+    content.append(f'<section><h2>{esc(tr("Hallazgos", "Findings"))} ({len(findings)})</h2>')
+    if not findings:
+        content.append(f'<p class="muted">{esc(tr("Este expediente no tiene hallazgos.", "This case has no findings."))}</p>')
+    for row in findings:
+        state = validation_of(row)
+        content.append(f'<article class="finding finding-{state}"><h3>{esc(row.get("title"))} {badge(row)}</h3>')
+        if row.get("summary"):
+            content.append(block(row["summary"]))
+        meta = [
+            (tr("Severidad", "Severity"), label(row.get("severity"))),
+            (tr("Confianza del analista", "Analyst confidence"), label(row.get("confidence"))),
+            (tr("Validación", "Validation"), f'{label(state)} ({state})'),
+            (tr("Tipo", "Kind"), row.get("kind") or "—"),
+            ("event_at", row.get("event_at") or "—"),
+            ("observed_at", row.get("observed_at") or "—"),
+            (tr("Entidades", "Entities"), ", ".join(row.get("entity_values") or []) or "—"),
+        ]
+        content.append('<dl class="meta">' + "".join(
+            f'<div><dt>{esc(name)}</dt><dd>{esc(value)}</dd></div>' for name, value in meta) + '</dl>')
+        content.append(f'<p>{esc(tr("Fuente", "Source"))}: {esc(row.get("source") or "—")}'
+                       + (f' · {link(row["source_url"])}' if row.get("source_url") else "") + '</p>')
+        content.append(f'<p>{esc(tr("Procedencia", "Provenance"))}: {esc(row.get("producer") or "—")} · '
+                       f'{esc(row.get("external_id") or row.get("id") or "—")}'
+                       + (f' · {esc(tr("Importado", "Imported"))}: {esc(row["imported_at"])}' if row.get("imported_at") else "")
+                       + '</p>')
+        content.append(f'<h4>{esc(tr("Evidencia", "Evidence"))}</h4>'
+                       f'<pre>{esc(json.dumps(row.get("evidence") or {}, ensure_ascii=False, indent=2))}</pre></article>')
+    content.append('</section>')
+
+    # --- Entities and links ----------------------------------------------
+    content.append(f'<section><h2>{esc(tr("Entidades y vínculos", "Entities and links"))} ({len(entities)})</h2>')
+    if entities:
+        content.append('<ul>')
+        for row in entities:
+            value = link(row.get("value")) if row.get("type") == "url" else esc(row.get("value"))
+            content.append(f'<li>{esc(label(row.get("type")))}: {value}'
+                           + (f' — {esc(row["label"])}' if row.get("label") else "") + '</li>')
+        content.append('</ul>')
+    else:
+        content.append(f'<p class="muted">{esc(tr("Este expediente no tiene entidades.", "This case has no entities."))}</p>')
+    content.append(f'<h3>{esc(tr("Vínculos (anotaciones del analista)", "Links (analyst annotations)"))} ({len(links)})</h3>')
+    if links:
+        content.append('<ul>' + "".join(
+            f'<li>{esc(row.get("source_value"))} → {esc(row.get("relation"))} → {esc(row.get("target_value"))}</li>'
+            for row in links) + '</ul>')
+    else:
+        content.append(f'<p class="muted">{esc(tr("Este expediente no tiene vínculos.", "This case has no links."))}</p>')
+    content.append(f'<p class="muted">{esc(tr("Un vínculo no demuestra causalidad ni atribución.", "A link does not prove causation or attribution."))}</p></section>')
+
+    # --- Timeline (chronological in the report) --------------------------
+    entries = list(reversed(timeline({**snapshot, "findings": findings, "notes": notes}))) if findings or notes else []
+    by_id = {row.get("id"): row for row in findings}
+    content.append(f'<section><h2>{esc(tr("Línea temporal", "Timeline"))} ({len(entries)})</h2>')
+    if entries:
+        content.append('<ul class="timeline">')
+        for row in entries:
+            finding = by_id.get(row["id"]) if row["type"] != "note" else None
+            mark = f' {badge(finding)}' if finding and validation_of(finding) != "corroborated" else ""
+            detail = f'<div class="text">{esc(row["detail"])}</div>' if row.get("detail") else ""
+            content.append(f'<li>{esc(row["date"])} · {esc(label(row["type"]))} · '
+                           f'<strong>{esc(row["title"])}</strong>{mark}{detail}'
+                           f'<div class="muted">{esc(tr("Procedencia", "Provenance"))}: {esc(row.get("source") or "—")}</div></li>')
+        content.append('</ul>')
+    else:
+        content.append(f'<p class="muted">{esc(tr("Sin entradas en la línea temporal.", "No timeline entries."))}</p>')
+    content.append('</section>')
+
+    # --- Sources and provenance ------------------------------------------
+    sources = {}
+    for row in findings:
+        key = (row.get("source") or "", row.get("source_url") or "", row.get("producer") or "")
+        sources[key] = sources.get(key, 0) + 1
+    content.append(f'<section><h2>{esc(tr("Fuentes y procedencia", "Sources and provenance"))} ({len(sources)})</h2>')
+    if sources:
+        content.append('<ul>')
+        for (source, source_url, producer), total in sources.items():
+            content.append(f'<li>{esc(source or "—")}'
+                           + (f' · {link(source_url)}' if source_url else "")
+                           + f' · {esc(tr("Procedencia", "Provenance"))}: {esc(producer or "—")} · '
+                           + esc(tr(f"{total} hallazgo(s)", f"{total} finding(s)")) + '</li>')
+        content.append('</ul>')
+    else:
+        content.append(f'<p class="muted">{esc(tr("Sin fuentes registradas.", "No sources recorded."))}</p>')
+    content.append(f'<p class="muted">{esc(tr("La procedencia completa de cada hallazgo (productor, ID externo e importación) figura junto al hallazgo. Las URLs no se han descargado para generar este informe.", "Full provenance for each finding (producer, external ID and import time) is shown with the finding. URLs were not downloaded to generate this report."))}</p></section>')
+
+    # --- Notes -------------------------------------------------------------
+    content.append(f'<section><h2>{esc(tr("Notas", "Notes"))} ({len(notes)})</h2>')
+    if notes:
+        for row in notes:
+            content.append(f'<p class="muted">{esc(row.get("created_at"))}</p>' + block(row.get("body")))
+    else:
+        content.append(f'<p class="muted">{esc(tr("Este expediente no tiene notas.", "This case has no notes."))}</p>')
+    content.append('</section>')
+
+    style = (
+        "body{font:16px/1.6 system-ui,sans-serif;max-width:1000px;margin:40px auto;padding:0 24px;color:#192838}"
+        "h1,h2,h3,h4{line-height:1.25}h2{border-bottom:2px solid #ccd5de;padding-bottom:6px;margin-top:36px}"
+        ".eyebrow{font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:#526071}"
+        "article{border:1px solid #ccd5de;border-left:6px solid #8a97a5;border-radius:8px;margin:20px 0;padding:20px}"
+        "article.finding-unverified{border-left-color:#b7791f;background:#fffaf0}"
+        "article.finding-disputed{border-left-color:#b42318;background:#fff5f3}"
+        "article.finding-corroborated{border-left-color:#1a7f4b}"
+        ".badge{display:inline-block;border:1.5px solid currentColor;border-radius:999px;padding:0 10px;"
+        "font-size:.82em;font-weight:700;vertical-align:middle;white-space:nowrap}"
+        ".badge-unverified{color:#8a5a00;background:#fdf0d5}.badge-disputed{color:#8f1d12;background:#fde8e4}"
+        ".badge-corroborated{color:#0f5c33;background:#e2f4e9}"
+        ".alert{border:1.5px solid #b7791f;background:#fdf0d5;border-radius:8px;padding:12px 16px;font-weight:600}"
+        ".meta{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px 20px}"
+        ".meta dt{font-weight:700;color:#526071}.meta dd{margin:0;overflow-wrap:anywhere}"
+        ".counts{display:flex;flex-wrap:wrap;gap:8px 24px;list-style:none;padding:0}"
+        ".text,pre{white-space:pre-wrap;overflow-wrap:anywhere}pre{background:#f2f5f8;padding:12px;border-radius:6px}"
+        ".muted{color:#526071}a{color:#065eaa}li{overflow-wrap:anywhere}.timeline li{margin-bottom:12px}"
+        "@media print{@page{margin:18mm 15mm}body{margin:0;padding:0;max-width:none;font-size:11pt;color:#000}"
+        "h2,h3,h4{break-after:avoid}article,li{break-inside:avoid-page}"
+        ".badge,.alert,article{-webkit-print-color-adjust:exact;print-color-adjust:exact}"
+        "a{color:#000;text-decoration:underline}a[href^='http']::after{content:' (' attr(href) ')';overflow-wrap:anywhere}"
+        "pre{background:none;border:1px solid #999}}"
+    )
+    document = (
+        '<!doctype html><html lang="' + language + '"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        '<meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; '
+        'style-src &#39;unsafe-inline&#39;; base-uri &#39;none&#39;; form-action &#39;none&#39;">'
+        '<title>' + esc(case.get("title")) + ' · CaseHunter</title><style>' + style + '</style></head><body>'
+        + "".join(content) + '</body></html>'
+    )
     return document.encode("utf-8")
