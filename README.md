@@ -1,6 +1,22 @@
 # CaseHunter
 
+[![Tests](https://github.com/feedphantom/CaseHunter/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/feedphantom/CaseHunter/actions/workflows/tests.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 Local management of investigation cases for the Hunter suite. Stores evidence, entities, links, and notes in SQLite; distinguishes observations from conclusions and makes no automatic attributions. Interface available in Spanish and English.
+
+![CaseHunter with the synthetic demo case](assets/casehunter-overview.png)
+
+## Part of the Hunter suite
+
+CaseHunter is one of six local-first CTI tools that exchange findings as `hunter.bundle/v1` bundles. The rest of the suite:
+
+- [WatchHunter](https://github.com/feedphantom/WatchHunter) — public-source monitoring and alerts
+- [APTHunter](https://github.com/feedphantom/APTHunter) — MITRE ATT&CK group and technique context
+- [InfoHunter](https://github.com/feedphantom/InfoHunter) — on-demand OSINT for domains, emails and usernames
+- [DetectionHunter](https://github.com/feedphantom/DetectionHunter) — Windows/Sysmon log review and indicator matching
+- [HunterSuite](https://github.com/feedphantom/HunterSuite) — launcher, shared search and backups for the suite
+
+See the [end-to-end demo](https://github.com/feedphantom/HunterSuite/tree/main/examples/demo) for a synthetic case that walks through all six tools.
 
 ## Quick start on Windows
 
@@ -136,3 +152,7 @@ Tests use temporary directories and cover: creating, editing, closing, and reope
 ## Structure
 
 `app.py` contains the interface. `casehunter/storage.py` handles SQLite and validation. `casehunter/interchange.py` implements mapping, timelines, and exports. `hunter_common.py` is the self-contained copy of the suite’s shared contract and interface. No sibling repositories are modified.
+
+## License
+
+MIT License. See [LICENSE](LICENSE).
