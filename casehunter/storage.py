@@ -17,7 +17,7 @@ from hunter_common import load_bundle, safe_web_url, utc_now
 STATUSES = ("open", "in_progress", "closed")
 PRIORITIES = ("low", "medium", "high", "critical")
 SEVERITIES = ("info", "low", "medium", "high", "critical")
-ENTITY_TYPES = ("domain", "ip", "organization", "actor", "threat-actor", "malware", "email", "username", "url", "hash", "keyword", "cve", "product", "technique", "other")
+ENTITY_TYPES = ("domain", "ip", "organization", "actor", "threat-actor", "malware", "email", "username", "url", "hash", "hash_md5", "hash_sha1", "hash_sha256", "registry_key", "mutex", "keyword", "cve", "product", "technique", "other")
 CONFIDENCES = ("unknown", "low", "medium", "high")
 VALIDATIONS = ("unverified", "corroborated", "disputed")
 MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
