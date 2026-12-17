@@ -8,6 +8,8 @@ been published yet.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-17
+
 ### Fixed
 
 - Bundle import now accepts the entity types ReverseHunter emits

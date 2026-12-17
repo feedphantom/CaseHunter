@@ -1,3 +1,3 @@
 """Local investigation case management for the Hunter suite."""
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
