@@ -51,9 +51,60 @@ You can also open this folder in VS Code and use the `.venv\Scripts\python.exe` 
 5. In **Entities**, record domains, IP addresses, organizations, actors, URLs, hashes, keywords, CVEs, products, techniques, and other items. The **interactive graph** lets you select nodes and links; view their source, confidence, and evidence; drag, zoom, and filter. Blue represents unclassified entities or values mentioned in the data; orange represents findings. Dashed lines indicate an exact mention, while solid lines indicate an analyst annotation. Up to 240 nodes are displayed; if that limit is exceeded, the total is shown. **Search entire graph** also searches omitted nodes and includes their direct neighbors; the filter inside the graph only dims visible nodes. All data stays local; the graph does not load remote libraries. Add a rationale for each link. A link does not automatically imply attribution or causality.
 6. Add persistent **Notes** with UTC timestamps. **Timeline** distinguishes `event_at` (when something happened) from `observed_at` (when it was observed); notes use their creation date. Both finding dates may be shown, even if they are the same. Entered dates must use ISO 8601 with a time zone, for example `2026-01-15T10:00:00+00:00`.
 7. Filter findings by text, severity, and verification status. You can also search the timeline and choose its entry types.
-8. **Export** lets you download a standalone HTML case report (in Spanish or English), a JSON bundle, and a findings CSV. The report opens with a summary — case metadata plus finding, entity, link, and note counts broken down by validation status — followed by findings with their evidence, entities and links, a chronological timeline, a deduplicated sources and provenance section, and notes. Unverified or disputed findings are flagged with a ⚠ banner in the summary, a badge on the finding, and a marker in the timeline, so they are not mistaken for confirmed facts; corroborated findings carry a distinct badge, and validation remains an analyst assessment, never an automatic attribution. The report and the JSON bundle also include each evidence attachment's metadata, SHA-256, and custody log — never the file contents. The HTML is printable (print CSS with page margins, page-break rules, and link URLs shown on paper), so it can be saved as PDF from the browser without extra dependencies. Empty cases still produce a complete report with explicit empty sections. The CSV prefixes possible formulas with an apostrophe, even when they have leading spaces.
+8. **Export** lets you download a standalone HTML case report (in Spanish or English), a JSON bundle, a findings CSV, and a STIX 2.1 bundle for CTI tools (see [STIX 2.1 export](#stix-21-export)). The report opens with a summary — case metadata plus finding, entity, link, and note counts broken down by validation status — followed by findings with their evidence, entities and links, a chronological timeline, a deduplicated sources and provenance section, and notes. Unverified or disputed findings are flagged with a ⚠ banner in the summary, a badge on the finding, and a marker in the timeline, so they are not mistaken for confirmed facts; corroborated findings carry a distinct badge, and validation remains an analyst assessment, never an automatic attribution. The report and the JSON bundle also include each evidence attachment's metadata, SHA-256, and custody log — never the file contents. The HTML is printable (print CSS with page margins, page-break rules, and link URLs shown on paper), so it can be saved as PDF from the browser without extra dependencies. Empty cases still produce a complete report with explicit empty sections. The CSV prefixes possible formulas with an apostrophe, even when they have leading spaces.
 
 To delete a case, expand the deletion section and enter its exact title. Its findings, evidence attachments (files and custody log), entities, links, and notes are also deleted. Individual attachments cannot be deleted from the interface, so the custody log cannot be quietly shortened; deleting the whole case is the only removal path. This deletion cannot be undone through the interface; export or back up the database first if needed.
+
+## STIX 2.1 export
+
+**Export → Download STIX 2.1** builds a STIX 2.1 bundle locally, with no new
+dependency and no network access. The case becomes a `grouping` and a
+`report` (published at export time) created by a `CaseHunter` system
+`identity`. Entities map to observables (`domain-name`, `ipv4-addr`,
+`ipv6-addr`, `url`, `email-addr`, `user-account`, `file` by hash, and
+`software` for products), `identity` (organizations and generic actors),
+`threat-actor`, `malware`, `attack-pattern` (with a MITRE ATT&CK external
+reference when the value is a technique ID), and `vulnerability` (with a CVE
+external reference when the value is a CVE ID). Keywords and values that do
+not validate for their declared type are kept as `note` objects instead of
+being forced into a wrong type. Each observable entity also gets an
+`indicator` with a STIX pattern, and each finding becomes a `note` (title,
+summary, source, provenance, dates) plus an `observed-data` object when it
+mentions mappable observables. Analyst links become `related-to`
+relationships whose description keeps the analyst's rationale. Evidence
+attachments contribute a `file` observable with their SHA-256, size, declared
+type and filename, plus a metadata note.
+
+Limits, deliberately:
+
+- **No invented attribution or maliciousness.** Indicators use
+  `indicator_types: ["unknown"]`: presence in a case does not establish that
+  an entity is malicious. `threat-actor` and `malware` objects are source
+  labels, marked `source-label`; no `attributed-to` or `indicates`
+  relationship is generated, and links never become causality claims.
+- **Validation state travels with the data.** Findings that are not
+  corroborated are labeled `unverified` or `disputed` on their note,
+  observed-data and the case grouping/report (`contains-unverified-findings`);
+  corroborated findings are labeled `corroborated`. Analyst confidence maps
+  to STIX `confidence` as low 30, medium 60, high 90, and is omitted when
+  unassessed. Severity and finding kind travel as labels. An entity's labels
+  reflect the findings that mention it; an entity mentioned by no finding is
+  `unverified`.
+- **Deterministic IDs.** SCO ids follow the STIX 2.1 UUIDv5
+  contributing-properties algorithm; other ids are UUIDv5 values derived from
+  the stable local ids, so re-exporting an unchanged case yields the same
+  object ids (some validators warn that SDO ids are not UUIDv4 — that is the
+  trade-off for stable ids). External references carry no `hashes`, because
+  CaseHunter does not fetch the referenced content.
+- **What is left out.** Raw finding `evidence` JSON, attachment file
+  contents, the chain-of-custody log (only its event count), local storage
+  paths and internal database ids are not embedded. Local-path-looking text
+  and credential-looking values (`token=...`, credential URL parameters) in
+  exported text are redacted. Use the `hunter.bundle/v1` export or the HTML
+  report when the full evidence or custody detail is needed.
+- **No marking is applied.** The bundle carries no TLP or other
+  `marking-definition`; review it before sharing, as with every export. It is
+  a one-way export: CaseHunter does not import STIX.
 
 ## Inter-app exchange
 
@@ -160,11 +211,11 @@ For a complete backup, stop CaseHunter and copy `data/casehunter.db` (or the con
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-Tests use temporary directories and synthetic files, and cover: evidence attachments (SHA-256 recording, filename and content-type sanitization, case scoping, size limit, custody hash chain, tampered/missing file and rewritten-log detection, migration of databases created before attachments existed, export metadata without contents, and file removal on case deletion); creating, editing, closing, and reopening cases; persistent notes; case separation; rejected cross-case links; foreign keys and cascading deletion; deduplication; invalid imports without writes; rollback after an SQLite failure during a transaction; provenance preservation; HTML report sections, unverified/disputed marking, empty-case reports, and exports against XSS and dangerous links; CSV formula neutralization; explicit mapping; and basic Streamlit navigation in Spanish and English with synthetic data.
+Tests use temporary directories and synthetic files, and cover: evidence attachments (SHA-256 recording, filename and content-type sanitization, case scoping, size limit, custody hash chain, tampered/missing file and rewritten-log detection, migration of databases created before attachments existed, export metadata without contents, and file removal on case deletion); creating, editing, closing, and reopening cases; persistent notes; case separation; rejected cross-case links; foreign keys and cascading deletion; deduplication; invalid imports without writes; rollback after an SQLite failure during a transaction; provenance preservation; HTML report sections, unverified/disputed marking, empty-case reports, and exports against XSS and dangerous links; CSV formula neutralization; explicit mapping; STIX 2.1 export (structure, deterministic ids, unverified labeling, no local paths/secrets/raw evidence, empty cases); and basic Streamlit navigation in Spanish and English with synthetic data.
 
 ## Structure
 
-`app.py` contains the interface. `casehunter/storage.py` handles SQLite, validation, evidence attachments, and the custody log. `casehunter/interchange.py` implements mapping, timelines, and exports. `hunter_common.py` is the self-contained copy of the suite’s shared contract and interface. No sibling repositories are modified.
+`app.py` contains the interface. `casehunter/storage.py` handles SQLite, validation, evidence attachments, and the custody log. `casehunter/interchange.py` implements mapping, timelines, and exports; `casehunter/stix_export.py` builds the STIX 2.1 bundle. `hunter_common.py` is the self-contained copy of the suite’s shared contract and interface. No sibling repositories are modified.
 
 ## License
 
