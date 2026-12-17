@@ -153,7 +153,7 @@ def export_html(snapshot: dict, language: str = "es") -> bytes:
         "corroborated": ("Corroborado por analista", "Analyst corroborated"), "disputed": ("Cuestionado", "Disputed"),
         "domain": ("Dominio", "Domain"), "ip": ("Dirección IP", "IP address"),
         "organization": ("Organización", "Organization"), "actor": ("Actor", "Actor"), "url": ("URL", "URL"),
-        "hash": ("Hash", "Hash"), "keyword": ("Palabra clave", "Keyword"), "cve": ("CVE", "CVE"),
+        "hash": ("Hash", "Hash"), "hash_md5": ("Hash MD5", "MD5 hash"), "hash_sha1": ("Hash SHA-1", "SHA-1 hash"), "hash_sha256": ("Hash SHA-256", "SHA-256 hash"), "registry_key": ("Clave de registro", "Registry key"), "mutex": ("Mutex", "Mutex"), "keyword": ("Palabra clave", "Keyword"), "cve": ("CVE", "CVE"),
         "product": ("Producto", "Product"), "technique": ("Técnica", "Technique"), "other": ("Otro", "Other"),
         "threat-actor": ("Actor de amenaza (etiqueta de fuente)", "Threat actor (source label)"),
         "malware": ("Malware (etiqueta de fuente)", "Malware (source label)"),

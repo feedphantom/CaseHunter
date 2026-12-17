@@ -8,6 +8,14 @@ been published yet.
 
 ## [Unreleased]
 
+### Fixed
+
+- Bundle import now accepts the entity types ReverseHunter emits
+  (`hash_md5`, `hash_sha1`, `hash_sha256`, `registry_key`, `mutex`);
+  previously a ReverseHunter bundle with those entities was rejected
+  whole, so the suite demo case could not reach its documented
+  16 findings in CaseHunter.
+
 ### Added
 
 - Versioned-release groundwork: `VERSION`, this changelog and
