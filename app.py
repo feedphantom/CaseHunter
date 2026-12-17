@@ -11,6 +11,7 @@ import streamlit as st
 
 from hunter_common import load_bundle, safe_web_url, setup_page, t, utc_now
 from casehunter.interchange import MAX_UPLOAD, export_bundle, export_csv, export_html, mapped_bundle, read_legacy, timeline
+from casehunter.stix_export import export_stix
 from casehunter.storage import CONFIDENCES, ENTITY_TYPES, MANUAL_CUSTODY_EVENT_TYPES, MAX_ATTACHMENT_BYTES, PRIORITIES, SEVERITIES, STATUSES, VALIDATIONS, Store, data_path
 from casehunter.graph import render_graph
 from casehunter.inbox import index_cases, process_inbox
@@ -478,13 +479,14 @@ def main():
     with tabs[6]:
         import_view(store, case_id)
     with tabs[7]:
-        st.caption(t("El informe HTML es autónomo, imprimible (puedes guardarlo como PDF desde el navegador) y no carga recursos externos; incluye resumen, hallazgos, entidades, línea temporal y fuentes/procedencia, marcando con ⚠ lo sin verificar o cuestionado. El CSV neutraliza fórmulas. El bundle permite trasladar hallazgos y entidades entre las aplicaciones de la suite.", "The HTML report is standalone, printable (you can save it as PDF from the browser) and loads no external resources; it includes a summary, findings, entities, timeline and sources/provenance, marking unverified or disputed items with ⚠. CSV formulas are neutralized. The bundle transfers findings and entities between suite applications."))
+        st.caption(t("El informe HTML es autónomo, imprimible (puedes guardarlo como PDF desde el navegador) y no carga recursos externos; incluye resumen, hallazgos, entidades, línea temporal y fuentes/procedencia, marcando con ⚠ lo sin verificar o cuestionado. El CSV neutraliza fórmulas. El bundle permite trasladar hallazgos y entidades entre las aplicaciones de la suite. La exportación STIX 2.1 genera un bundle para herramientas CTI: identidad, agrupación e informe del expediente, observables e indicadores (tipo «unknown», sin afirmar que sean maliciosos), notas y vínculos como relaciones «related-to»; lo sin verificar o cuestionado queda etiquetado como tal y no se incluye la evidencia en bruto, el contenido de adjuntos ni rutas locales.", "The HTML report is standalone, printable (you can save it as PDF from the browser) and loads no external resources; it includes a summary, findings, entities, timeline and sources/provenance, marking unverified or disputed items with ⚠. CSV formulas are neutralized. The bundle transfers findings and entities between suite applications. The STIX 2.1 export builds a bundle for CTI tools: identity, case grouping and report, observables and indicators (type \"unknown\", with no claim that they are malicious), notes and links as \"related-to\" relationships; unverified or disputed items stay labeled as such, and raw evidence, attachment contents and local paths are not included."))
         language = st.selectbox(t("Idioma del informe HTML", "HTML report language"), ["es", "en"], index=0 if st.session_state.get("ui_language") == "es" else 1, format_func=lambda value: "Español" if value == "es" else "English")
         try:
-            a, b, c = st.columns(3)
+            a, b, c, d = st.columns(4)
             a.download_button(t("Descargar informe HTML", "Download HTML report"), export_html(snapshot, language), file_name="casehunter-" + case_id[:8] + ".html", mime="text/html", width="stretch")
             b.download_button(t("Descargar bundle JSON", "Download JSON bundle"), export_bundle(snapshot), file_name="casehunter-" + case_id[:8] + ".json", mime="application/json", width="stretch")
             c.download_button(t("Descargar hallazgos CSV", "Download findings CSV"), export_csv(snapshot), file_name="casehunter-" + case_id[:8] + ".csv", mime="text/csv", width="stretch")
+            d.download_button(t("Descargar STIX 2.1", "Download STIX 2.1"), export_stix(snapshot), file_name="casehunter-" + case_id[:8] + ".stix.json", mime="application/stix+json", width="stretch")
         except (ValueError, TypeError) as error:
             fail(error)
         st.info(t("Las notas, metadatos del expediente, vínculos y metadatos de adjuntos con su registro de custodia también se incluyen como extensiones en el JSON y en el informe HTML; el contenido de los ficheros adjuntos no se incluye en ninguna exportación. Al importar un bundle se incorporan hallazgos y entidades; no se fusionan expedientes, notas, vínculos ni adjuntos.", "Notes, case metadata, links and attachment metadata with its custody log are also included as JSON extensions and in the HTML report; attachment file contents are not included in any export. Bundle import adds findings and entities; it does not merge cases, notes, links or attachments."))

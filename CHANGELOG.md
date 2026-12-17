@@ -10,6 +10,13 @@ been published yet.
 
 ### Added
 
+- STIX 2.1 export from the Export tab: identity, case grouping and report,
+  observables and `unknown`-type indicators, finding notes and observed
+  data, analyst links as `related-to`, and attachment hashes, with
+  unverified/disputed labeling, deterministic ids, and no raw evidence,
+  attachment contents, custody log or local paths. No automatic attribution
+  and no TLP marking; see the README for the exact limits.
+
 - Versioned-release groundwork: `VERSION`, this changelog and
   `RELEASING.md`, so HunterSuite can pin known-good combinations of the
   suite once tags are published.
