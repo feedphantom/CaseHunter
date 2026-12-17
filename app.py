@@ -11,7 +11,7 @@ import streamlit as st
 
 from hunter_common import load_bundle, safe_web_url, setup_page, t, utc_now
 from casehunter.interchange import MAX_UPLOAD, export_bundle, export_csv, export_html, mapped_bundle, read_legacy, timeline
-from casehunter.storage import CONFIDENCES, ENTITY_TYPES, PRIORITIES, SEVERITIES, STATUSES, VALIDATIONS, Store, data_path
+from casehunter.storage import CONFIDENCES, ENTITY_TYPES, MANUAL_CUSTODY_EVENT_TYPES, MAX_ATTACHMENT_BYTES, PRIORITIES, SEVERITIES, STATUSES, VALIDATIONS, Store, data_path
 from casehunter.graph import render_graph
 from casehunter.inbox import index_cases, process_inbox
 from hunter_osint import render_enrichment
@@ -50,6 +50,9 @@ def label(value: str) -> str:
         "keyword": ("Palabra clave", "Keyword"), "cve": ("CVE", "CVE"), "product": ("Producto", "Product"), "technique": ("Técnica", "Technique"), "other": ("Otro", "Other"),
         "threat-actor": ("Actor de amenaza (etiqueta de fuente)", "Threat actor (source label)"), "malware": ("Malware (etiqueta de fuente)", "Malware (source label)"), "email": ("Correo electrónico", "Email"), "username": ("Nombre de usuario", "Username"),
         "event_at": ("Fecha del evento", "Event time"), "observed_at": ("Fecha de observación", "Observation time"), "note": ("Nota", "Note"),
+        "added": ("Añadido al expediente", "Added to case"), "verified": ("Verificado (SHA-256 coincide)", "Verified (SHA-256 matches)"),
+        "verification_failed": ("Verificación fallida", "Verification failed"), "accessed": ("Acceso", "Access"),
+        "exported": ("Exportado / descargado", "Exported / downloaded"), "transferred": ("Transferencia", "Transfer"),
     }
     return t(*values[value]) if value in values else value
 
@@ -133,6 +136,111 @@ def findings_view(store, case_id):
                     try:
                         store.update_finding_review(case_id, row["id"], confidence, validation)
                         done(t("Valoración guardada.", "Assessment saved."))
+                    except (ValueError, sqlite3.Error) as error:
+                        fail(error)
+
+
+def evidence_view(store, case_id):
+    st.caption(t(
+        "Los ficheros se guardan localmente junto a la base de datos, sin cifrar, y nunca se ejecutan, se previsualizan ni se envían a ningún servicio. Al añadirlos se calcula su SHA-256 y se abre un registro de cadena de custodia encadenado por hash. El hash detecta cambios desde que se añadió el fichero si el registro no se ha alterado; no demuestra el origen ni la autenticidad del contenido. El actor de cada evento es texto que declaras tú: no hay cuentas ni firmas.",
+        "Files are stored locally next to the database, unencrypted, and are never executed, previewed or sent to any service. Adding one records its SHA-256 and opens a hash-chained custody log. The hash detects changes since the file was added if the log itself is unaltered; it does not prove the origin or authenticity of the content. Each event's actor is text you declare: there are no accounts or signatures."))
+    actor = st.text_input(t("Tu nombre para el registro de custodia", "Your name for the custody log"), key="evidence_actor_" + case_id, max_chars=500)
+    findings = store.list_findings(case_id)
+    finding_names = {"": t("Sin hallazgo vinculado", "No linked finding")}
+    finding_names.update({row["id"]: row["title"] for row in findings})
+    with st.expander(t("Añadir adjunto de evidencia", "Add evidence attachment")):
+        with st.form("attachment_" + case_id, clear_on_submit=True):
+            upload = st.file_uploader(t(f"Fichero de evidencia · máximo {MAX_ATTACHMENT_BYTES // (1024 * 1024)} MiB", f"Evidence file · maximum {MAX_ATTACHMENT_BYTES // (1024 * 1024)} MiB"), key="attachment_upload_" + case_id)
+            description = st.text_area(t("Descripción", "Description"))
+            a, b = st.columns(2)
+            source = a.text_input(t("Fuente / origen declarado", "Declared source / origin"))
+            collected_by = b.text_input(t("Recogido por", "Collected by"), value=actor)
+            a, b = st.columns(2)
+            collected_at = a.text_input(t("Recogido en · opcional, ISO 8601 con zona horaria", "Collected at · optional, ISO 8601 with timezone"), placeholder="2026-01-15T10:00:00+00:00")
+            finding_id = b.selectbox(t("Hallazgo vinculado (opcional)", "Linked finding (optional)"), list(finding_names), format_func=finding_names.get)
+            if st.form_submit_button(t("Guardar adjunto y registrar custodia", "Save attachment and open custody log"), type="primary"):
+                try:
+                    if upload is None:
+                        raise ValueError(t("Selecciona un fichero.", "Select a file."))
+                    store.add_attachment(case_id, upload.name, upload.getvalue(), description=description,
+                                         source=source, collected_by=collected_by, collected_at=collected_at,
+                                         finding_id=finding_id or None, content_type=upload.type or "")
+                    done(t("Adjunto guardado con su SHA-256 y registro de custodia.", "Attachment saved with its SHA-256 and custody log."))
+                except (ValueError, OSError, sqlite3.Error) as error:
+                    fail(error)
+    attachments = store.list_attachments(case_id)
+    st.caption(t(f"{len(attachments)} adjuntos de evidencia", f"{len(attachments)} evidence attachments"))
+    if not attachments:
+        st.info(t("Este expediente todavía no tiene adjuntos de evidencia.", "This case has no evidence attachments yet."))
+        return
+    st.dataframe([{t("Fichero", "File"): row["filename"], t("Bytes", "Bytes"): row["size_bytes"],
+                   "SHA-256": row["sha256"][:16] + "…", t("Añadido", "Added"): row["created_at"]} for row in attachments],
+                 hide_index=True, width="stretch")
+    for row in attachments:
+        with st.expander(row["filename"]):
+            if row["description"]:
+                st.text(row["description"])
+            st.caption(t("Fuente declarada: ", "Declared source: ") + (row["source"] or "—")
+                       + " · " + t("Recogido por: ", "Collected by: ") + (row["collected_by"] or "—")
+                       + " · " + t("Recogido en: ", "Collected at: ") + (row["collected_at"] or "—"))
+            st.caption(t("Añadido: ", "Added: ") + row["created_at"] + " · " + t("Tipo declarado: ", "Declared type: ") + row["content_type"]
+                       + " · " + str(row["size_bytes"]) + " bytes")
+            if row["finding_id"]:
+                st.caption(t("Hallazgo vinculado: ", "Linked finding: ") + finding_names.get(row["finding_id"], row["finding_id"]))
+            st.code("SHA-256: " + row["sha256"], language=None)
+            a, b = st.columns(2)
+            if a.button(t("Verificar SHA-256 y cadena de custodia", "Verify SHA-256 and custody chain"), key="verify_" + row["id"]):
+                try:
+                    result = store.verify_attachment(case_id, row["id"], actor)
+                    if result["ok"] and result["chain_ok"]:
+                        done(t("Verificación correcta: el fichero coincide con el SHA-256 registrado y la cadena de custodia es íntegra.", "Verification passed: the file matches the recorded SHA-256 and the custody chain is intact."))
+                    else:
+                        st.session_state["flash_error"] = t("Verificación fallida: ", "Verification failed: ") + (
+                            t("el fichero almacenado no existe.", "the stored file is missing.") if result["missing"] else
+                            t(f"SHA-256 actual {result['actual_sha256']}.", f"actual SHA-256 {result['actual_sha256']}.")) + (
+                            "" if result["chain_ok"] else t(" La cadena de custodia tampoco verifica.", " The custody chain does not verify either."))
+                        st.rerun()
+                except (ValueError, OSError, sqlite3.Error) as error:
+                    fail(error)
+            # Only read the bytes when the analyst asks for the download,
+            # so listing a case does not load every attachment into memory.
+            if not b.toggle(t("Preparar descarga", "Prepare download"), key="prepare_" + row["id"]):
+                content = None
+            else:
+                try:
+                    content = store.read_attachment(case_id, row["id"])
+                except (ValueError, OSError) as error:
+                    content = None
+                    b.error(t("No se puede descargar: ", "Cannot download: ") + str(error))
+            if content is not None:
+                def record_download(attachment_id=row["id"]):
+                    # Runs on click; a failed log entry must not block the download.
+                    try:
+                        store.log_custody_event(case_id, attachment_id, "exported",
+                                                st.session_state.get("evidence_actor_" + case_id, "").strip() or "unknown",
+                                                "Downloaded from CaseHunter.")
+                    except (ValueError, sqlite3.Error):
+                        pass
+                b.download_button(t("Descargar fichero (registra exportación)", "Download file (logs an export)"),
+                                  content, file_name=row["filename"], mime="application/octet-stream",
+                                  key="download_" + row["id"], on_click=record_download)
+            events = store.list_custody_events(case_id, row["id"])
+            st.markdown("**" + t("Registro de cadena de custodia", "Chain-of-custody log") + f" ({len(events)})**")
+            for event in events:
+                st.caption(event["created_at"] + " · " + label(event["event_type"])
+                           + (" · " + event["actor"] if event["actor"] else ""))
+                if event["note"]:
+                    st.text(event["note"])
+                st.caption("event_hash: " + event["event_hash"][:16] + "… · prev_hash: " + event["prev_hash"][:16] + "…")
+            with st.form("custody_" + row["id"], clear_on_submit=True):
+                a, b = st.columns(2)
+                event_type = a.selectbox(t("Evento de custodia", "Custody event"), MANUAL_CUSTODY_EVENT_TYPES, format_func=label)
+                event_actor = b.text_input(t("Actor (obligatorio)", "Actor (required)"), value=actor)
+                note = st.text_area(t("Nota (obligatoria en transferencias: destinatario y motivo)", "Note (required for transfers: recipient and reason)"))
+                if st.form_submit_button(t("Registrar evento de custodia", "Record custody event")):
+                    try:
+                        store.log_custody_event(case_id, row["id"], event_type, event_actor, note)
+                        done(t("Evento de custodia registrado.", "Custody event recorded."))
                     except (ValueError, sqlite3.Error) as error:
                         fail(error)
 
@@ -275,6 +383,8 @@ def main():
     poll_inbox(store)
     if message := st.session_state.pop("flash", ""):
         st.success(message)
+    if message := st.session_state.pop("flash_error", ""):
+        st.error(message)
     with st.sidebar.expander(t("Nuevo expediente", "New case")):
         with st.form("new_case", clear_on_submit=True):
             title = st.text_input(t("Título", "Title"), max_chars=300)
@@ -314,15 +424,16 @@ def main():
     st.sidebar.code(str(data_path()), language=None)
     case = by_id[case_id]
     snapshot = store.snapshot(case_id)
-    a, b, c, d = st.columns(4)
+    a, b, c, d, e = st.columns(5)
     a.metric(t("Estado", "Status"), label(case["status"]))
     b.metric(t("Prioridad", "Priority"), label(case["priority"]))
     c.metric(t("Hallazgos", "Findings"), len(snapshot["findings"]))
     d.metric(t("Entidades", "Entities"), len(snapshot["entities"]))
+    e.metric(t("Adjuntos", "Attachments"), len(snapshot.get("attachments") or []))
     st.subheader(case["title"])
     if "demo" in case["tags"]:
         st.info(t("DEMO: todos los datos de este expediente son sintéticos.", "DEMO: all data in this case is synthetic."))
-    tabs = st.tabs([t("Expediente", "Case"), t("Hallazgos", "Findings"), t("Entidades", "Entities"), t("Notas", "Notes"), t("Cronología", "Timeline"), t("Importar", "Import"), t("Exportar", "Export")])
+    tabs = st.tabs([t("Expediente", "Case"), t("Hallazgos", "Findings"), t("Evidencia", "Evidence"), t("Entidades", "Entities"), t("Notas", "Notes"), t("Cronología", "Timeline"), t("Importar", "Import"), t("Exportar", "Export")])
     with tabs[0]:
         with st.form("edit_case_" + case_id):
             title = st.text_input(t("Título del expediente", "Case title"), value=case["title"], max_chars=300)
@@ -341,7 +452,7 @@ def main():
         if case["closed_at"]:
             st.caption(t("Cerrado: ", "Closed: ") + case["closed_at"])
         with st.expander(t("Eliminar expediente y su contenido", "Delete case and its contents")):
-            st.warning(t("Esta acción elimina el expediente, sus hallazgos, entidades, vínculos y notas. Exporta antes cualquier contenido que necesites conservar.", "This deletes the case, its findings, entities, links and notes. Export any content you need to keep first."))
+            st.warning(t("Esta acción elimina el expediente, sus hallazgos, adjuntos de evidencia y su registro de custodia, entidades, vínculos y notas. Exporta o copia antes cualquier contenido que necesites conservar.", "This deletes the case, its findings, evidence attachments and their custody log, entities, links and notes. Export or copy any content you need to keep first."))
             with st.form("delete_" + case_id):
                 confirmation = st.text_input(t("Escribe el título exacto para confirmar", "Type the exact title to confirm"))
                 if st.form_submit_button(t("Eliminar definitivamente", "Delete permanently")):
@@ -353,18 +464,20 @@ def main():
     with tabs[1]:
         findings_view(store, case_id)
     with tabs[2]:
-        entities_view(store, case_id)
+        evidence_view(store, case_id)
     with tabs[3]:
-        notes_view(store, case_id)
+        entities_view(store, case_id)
     with tabs[4]:
+        notes_view(store, case_id)
+    with tabs[5]:
         st.caption(t("event_at indica cuándo sucedió el evento; observed_at, cuándo se observó. Se muestran por separado y las notas usan su fecha de creación.", "event_at records when the event occurred; observed_at records when it was observed. They are shown separately; notes use their creation time."))
         search = st.text_input(t("Buscar en la cronología", "Search timeline"), key="timeline_search_" + case_id)
         kinds = st.multiselect(t("Tipos de entrada", "Entry types"), ["event_at", "observed_at", "note"], default=["event_at", "observed_at", "note"], format_func=label)
         events = [row for row in timeline(snapshot, search) if row["type"] in kinds]
         st.dataframe([{t("Fecha", "Date"): row["date"], t("Tipo", "Type"): label(row["type"]), t("Contenido", "Content"): row["title"], t("Procedencia", "Provenance"): row["source"]} for row in events], hide_index=True, width="stretch")
-    with tabs[5]:
-        import_view(store, case_id)
     with tabs[6]:
+        import_view(store, case_id)
+    with tabs[7]:
         st.caption(t("El informe HTML es autónomo, imprimible (puedes guardarlo como PDF desde el navegador) y no carga recursos externos; incluye resumen, hallazgos, entidades, línea temporal y fuentes/procedencia, marcando con ⚠ lo sin verificar o cuestionado. El CSV neutraliza fórmulas. El bundle permite trasladar hallazgos y entidades entre las aplicaciones de la suite.", "The HTML report is standalone, printable (you can save it as PDF from the browser) and loads no external resources; it includes a summary, findings, entities, timeline and sources/provenance, marking unverified or disputed items with ⚠. CSV formulas are neutralized. The bundle transfers findings and entities between suite applications."))
         language = st.selectbox(t("Idioma del informe HTML", "HTML report language"), ["es", "en"], index=0 if st.session_state.get("ui_language") == "es" else 1, format_func=lambda value: "Español" if value == "es" else "English")
         try:
@@ -374,7 +487,7 @@ def main():
             c.download_button(t("Descargar hallazgos CSV", "Download findings CSV"), export_csv(snapshot), file_name="casehunter-" + case_id[:8] + ".csv", mime="text/csv", width="stretch")
         except (ValueError, TypeError) as error:
             fail(error)
-        st.info(t("Las notas, metadatos del expediente y vínculos también se incluyen como extensiones en el JSON y en el informe HTML. Al importar un bundle se incorporan hallazgos y entidades; no se fusionan expedientes, notas ni vínculos.", "Notes, case metadata and links are also included as JSON extensions and in the HTML report. Bundle import adds findings and entities; it does not merge cases, notes or links."))
+        st.info(t("Las notas, metadatos del expediente, vínculos y metadatos de adjuntos con su registro de custodia también se incluyen como extensiones en el JSON y en el informe HTML; el contenido de los ficheros adjuntos no se incluye en ninguna exportación. Al importar un bundle se incorporan hallazgos y entidades; no se fusionan expedientes, notas, vínculos ni adjuntos.", "Notes, case metadata, links and attachment metadata with its custody log are also included as JSON extensions and in the HTML report; attachment file contents are not included in any export. Bundle import adds findings and entities; it does not merge cases, notes, links or attachments."))
 
 
 if __name__ == "__main__":

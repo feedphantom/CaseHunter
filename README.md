@@ -2,7 +2,7 @@
 
 [![Tests](https://github.com/feedphantom/CaseHunter/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/feedphantom/CaseHunter/actions/workflows/tests.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Local management of investigation cases for the Hunter suite. Stores evidence, entities, links, and notes in SQLite; distinguishes observations from conclusions and makes no automatic attributions. Interface available in Spanish and English.
+Local management of investigation cases for the Hunter suite. Stores evidence, entities, links, and notes in SQLite, plus evidence file attachments with SHA-256 hashes and a chain-of-custody log; distinguishes observations from conclusions and makes no automatic attributions. Interface available in Spanish and English.
 
 ![CaseHunter with the synthetic demo case](assets/casehunter-overview.png)
 
@@ -44,21 +44,22 @@ You can also open this folder in VS Code and use the `.venv\Scripts\python.exe` 
 
 ## Walkthrough
 
-1. Create a case in the sidebar, or click **Create synthetic demo**. The demo creates a case, two entities, a link, a finding, and a note, all clearly labeled as fictional. Each click creates a new demo.
+1. Create a case in the sidebar, or click **Create synthetic demo**. The demo creates a case, two entities, a link, a finding, a synthetic evidence attachment, and a note, all clearly labeled as fictional. Each click creates a new demo.
 2. Select the active case. In **Case**, update its title, description, priority, and tags, or change its status between open, in progress, and closed. A case can be reopened; closing it records the closure date.
 3. In **Findings**, add manual observations with a source, optional URL, JSON evidence, severity, confidence, and verification status. Only HTTP(S) links without credentials are accepted. The analyst determines confidence and corroboration. You can revise that assessment later.
-4. In **Entities**, record domains, IP addresses, organizations, actors, URLs, hashes, keywords, CVEs, products, techniques, and other items. The **interactive graph** lets you select nodes and links; view their source, confidence, and evidence; drag, zoom, and filter. Blue represents unclassified entities or values mentioned in the data; orange represents findings. Dashed lines indicate an exact mention, while solid lines indicate an analyst annotation. Up to 240 nodes are displayed; if that limit is exceeded, the total is shown. **Search entire graph** also searches omitted nodes and includes their direct neighbors; the filter inside the graph only dims visible nodes. All data stays local; the graph does not load remote libraries. Add a rationale for each link. A link does not automatically imply attribution or causality.
-5. Add persistent **Notes** with UTC timestamps. **Timeline** distinguishes `event_at` (when something happened) from `observed_at` (when it was observed); notes use their creation date. Both finding dates may be shown, even if they are the same. Entered dates must use ISO 8601 with a time zone, for example `2026-01-15T10:00:00+00:00`.
-6. Filter findings by text, severity, and verification status. You can also search the timeline and choose its entry types.
-7. **Export** lets you download a standalone HTML case report (in Spanish or English), a JSON bundle, and a findings CSV. The report opens with a summary — case metadata plus finding, entity, link, and note counts broken down by validation status — followed by findings with their evidence, entities and links, a chronological timeline, a deduplicated sources and provenance section, and notes. Unverified or disputed findings are flagged with a ⚠ banner in the summary, a badge on the finding, and a marker in the timeline, so they are not mistaken for confirmed facts; corroborated findings carry a distinct badge, and validation remains an analyst assessment, never an automatic attribution. The HTML is printable (print CSS with page margins, page-break rules, and link URLs shown on paper), so it can be saved as PDF from the browser without extra dependencies. Empty cases still produce a complete report with explicit empty sections. The CSV prefixes possible formulas with an apostrophe, even when they have leading spaces.
+4. In **Evidence**, attach evidence files (up to 25 MiB each) with a description, declared source, who collected the file and when, and an optional link to a finding. Adding a file records its SHA-256 and opens its chain-of-custody log; see [Evidence attachments and chain of custody](#evidence-attachments-and-chain-of-custody) for exactly what that does and does not prove. **Verify SHA-256 and custody chain** re-hashes the stored file and logs the result; downloading a file logs an export event; you can also record access, transfer (recipient and reason required), and note events. Files are never executed or previewed.
+5. In **Entities**, record domains, IP addresses, organizations, actors, URLs, hashes, keywords, CVEs, products, techniques, and other items. The **interactive graph** lets you select nodes and links; view their source, confidence, and evidence; drag, zoom, and filter. Blue represents unclassified entities or values mentioned in the data; orange represents findings. Dashed lines indicate an exact mention, while solid lines indicate an analyst annotation. Up to 240 nodes are displayed; if that limit is exceeded, the total is shown. **Search entire graph** also searches omitted nodes and includes their direct neighbors; the filter inside the graph only dims visible nodes. All data stays local; the graph does not load remote libraries. Add a rationale for each link. A link does not automatically imply attribution or causality.
+6. Add persistent **Notes** with UTC timestamps. **Timeline** distinguishes `event_at` (when something happened) from `observed_at` (when it was observed); notes use their creation date. Both finding dates may be shown, even if they are the same. Entered dates must use ISO 8601 with a time zone, for example `2026-01-15T10:00:00+00:00`.
+7. Filter findings by text, severity, and verification status. You can also search the timeline and choose its entry types.
+8. **Export** lets you download a standalone HTML case report (in Spanish or English), a JSON bundle, and a findings CSV. The report opens with a summary — case metadata plus finding, entity, link, and note counts broken down by validation status — followed by findings with their evidence, entities and links, a chronological timeline, a deduplicated sources and provenance section, and notes. Unverified or disputed findings are flagged with a ⚠ banner in the summary, a badge on the finding, and a marker in the timeline, so they are not mistaken for confirmed facts; corroborated findings carry a distinct badge, and validation remains an analyst assessment, never an automatic attribution. The report and the JSON bundle also include each evidence attachment's metadata, SHA-256, and custody log — never the file contents. The HTML is printable (print CSS with page margins, page-break rules, and link URLs shown on paper), so it can be saved as PDF from the browser without extra dependencies. Empty cases still produce a complete report with explicit empty sections. The CSV prefixes possible formulas with an apostrophe, even when they have leading spaces.
 
-To delete a case, expand the deletion section and enter its exact title. Its findings, entities, links, and notes are also deleted through foreign keys. This deletion cannot be undone through the interface; export or back up the database first if needed.
+To delete a case, expand the deletion section and enter its exact title. Its findings, evidence attachments (files and custody log), entities, links, and notes are also deleted. Individual attachments cannot be deleted from the interface, so the custody log cannot be quietly shortened; deleting the whole case is the only removal path. This deletion cannot be undone through the interface; export or back up the database first if needed.
 
 ## Inter-app exchange
 
 The integration uses **`hunter.bundle/v1`**. The **Add to case** button in the suite’s apps lets you choose an open case and creates a durable delivery in the shared store. CaseHunter consumes the inbox when it starts and checks for new deliveries every five seconds while its session is open. On import, it applies the transactional validation and deduplication described below; retrying a delivery does not duplicate its findings. If a case has been deleted or closed, the queue reports a readable error and retains the delivery. The Hub shows the status and lets you review errors. CaseHunter does not need to be open when a delivery is sent.
 
-CaseHunter publishes the full list of cases and a local index of their metadata, notes, and findings for global Hub search. Results include the case ID; `?case_id=...` links select that case. Deleted cases are removed from the directory and index. By default, the shared store is `HunterSuite/data/exchange.sqlite3` in the sibling folder; `HUNTER_SUITE_DIR` changes its location. This index is not sent to external services.
+CaseHunter publishes the full list of cases and a local index of their metadata, notes, and findings for global Hub search. Evidence attachments and their custody logs are not published to that index. Results include the case ID; `?case_id=...` links select that case. Deleted cases are removed from the directory and index. By default, the shared store is `HunterSuite/data/exchange.sqlite3` in the sibling folder; `HUNTER_SUITE_DIR` changes its location. This index is not sent to external services.
 
 Indexing uses bounded batches to support cases larger than a bundle. If a finding has more than 256 KiB of evidence, the index stores a notice and the case ID; the complete evidence remains available in CaseHunter and in exports that comply with the contract’s size limit.
 
@@ -94,7 +95,7 @@ Manual import only writes data after you click **Confirm and import into this ca
 
 Imported findings start with **unrated** confidence and **unverified** status, even if the source provides another assessment. The original record and its metadata are preserved in `evidence._casehunter_import`. The original `source`, `source_url`, `event_at`, `observed_at`, severity, and evidence fields are retained. URLs are not queried or downloaded.
 
-A bundle exported by CaseHunter uses `producer: "CaseHunter"` and stable local IDs. It preserves prior provenance in additional fields and in the evidence. It includes `case`, `notes`, and `entity_links` extensions for document portability. Import adds **findings and entities** to the selected case; it does not automatically create or merge cases, notes, or links from those extensions. The HTML report is the complete, human-readable export.
+A bundle exported by CaseHunter uses `producer: "CaseHunter"` and stable local IDs. It preserves prior provenance in additional fields and in the evidence. It includes `case`, `notes`, `entity_links`, and `attachments` extensions for document portability. The `attachments` extension carries metadata, SHA-256 hashes, and custody logs only — never file contents or local storage paths. Import adds **findings and entities** to the selected case; it does not automatically create or merge cases, notes, links, or attachments from those extensions. The HTML report is the complete, human-readable export.
 
 ### Legacy JSON/CSV and mapping
 
@@ -112,6 +113,18 @@ Try the synthetic files in `examples/`:
 
 ## Data, local security, and backups
 
+### Evidence attachments and chain of custody
+
+In **Evidence** you can attach a file to a case (optionally linked to one of its findings), with a description, a declared source, who collected it, and when. CaseHunter stores the exact bytes in an `attachments/<case-id>/` folder next to the database under a generated name — the original filename is kept only as a display label, so a path-like name cannot escape that folder — and records the file's size, declared content type, and **SHA-256**. Files up to 25 MiB are accepted, including empty files. The same content can be attached more than once; each attachment is a separate acquisition with its own log. Attachments are never executed, previewed, or sent anywhere, and downloads are always served as `application/octet-stream` so a browser does not render the evidence as a page. Reading a file back refuses to return bytes that no longer match the recorded SHA-256.
+
+Every attachment has a **chain-of-custody log**: an opening `added` event, `verified` / `verification_failed` events written by the application when you run verification, an `exported` event when you download the file, and analyst-recorded `accessed`, `transferred`, and `note` events. Each event stores the attachment's SHA-256 and the hash of the previous event, and its own hash covers all of its fields, so editing, reordering, or deleting a recorded event breaks verification of the chain.
+
+What this proves, and what it does not:
+
+- A matching SHA-256 shows the stored file is byte-for-byte the file that was added, **provided the database and log have not also been altered**. The hash chain is tamper-evident, not tamper-proof: someone who can rewrite the whole database could rebuild a consistent chain, and there are no digital signatures, trusted timestamps, or external anchors. Event times come from the local clock.
+- The hash says nothing about where the file came from or whether its contents are authentic, true, or safe. Source, collector, and collection time are analyst-declared text, and each custody event's actor is a name you type — CaseHunter has no accounts, so nothing here authenticates who acted. Treat the log as a disciplined record, not as proof of identity or origin, and not as a substitute for a forensic acquisition process where one is required.
+- Attachment files are stored **unencrypted** next to the database, with the same access caveats as the database itself (below). Exports (HTML report, JSON bundle, CSV) include attachment metadata, hashes, and custody logs, but never file contents; to hand over the evidence itself, copy the files and record a `transferred` event.
+
 ### On-demand OSINT enrichment
 
 In **Entities → Explicit OSINT enrichment**, select an indicator and click **Query selected indicator**. Only that value is sent to the specified public source; all entities are not queried automatically. CIRCL and RIPEstat work without an API key; AbuseIPDB requires one. No additional dependencies are needed.
@@ -126,7 +139,7 @@ Private, reserved, local, or multicast IPs are rejected before any request. Thes
 
 The response is saved as an unverified informational finding, including the indicator, endpoint, documentation, query time, and context. The same query is reused within the case; to contact the provider again, enable **Query this source again**. A content-based ID prevents duplicate identical responses and preserves changes in context as separate evidence. OSINT results are included in the case bundle, report, and CSV. Tests use simulated responses identified as fixtures; the demo does not query these sources.
 
-By default, the database is stored in **`data/casehunter.db` alongside `app.py`**, resolved relative to the code location regardless of the working directory from which it is launched. To use another location:
+By default, the database is stored in **`data/casehunter.db` alongside `app.py`**, with evidence attachments in **`data/attachments/`** next to it, resolved relative to the code location regardless of the working directory from which it is launched. To use another location:
 
 ```powershell
 $env:CASEHUNTER_DATA_DIR = 'D:\HunterData\CaseHunter'
@@ -139,7 +152,7 @@ Depending on your computer’s settings, the Desktop folder may be synced with O
 
 No network queries run when the application starts, the demo loads, or data is imported or exported. External links only open when clicked. Reports escape all case-provided text (titles, summaries, evidence, entity labels, link relations, notes, and sources) and only generate validated HTTP(S) links; they include no JavaScript or remote resources. The HTML includes a restrictive content security policy.
 
-For a complete backup, stop CaseHunter and copy `data/casehunter.db` (or the configured path). To restore it, stop the server and place the backup at that location. Reports and bundles are useful for sharing, but the complete database is the backup that preserves the exact state and local IDs.
+For a complete backup, stop CaseHunter and copy `data/casehunter.db` (or the configured path) **together with the `attachments/` folder next to it**; copying only the database loses the evidence files while keeping their hashes and custody logs. To restore, stop the server and place both back at that location. Reports and bundles are useful for sharing, but the database plus attachments folder is the backup that preserves the exact state and local IDs.
 
 ## Checks
 
@@ -147,11 +160,11 @@ For a complete backup, stop CaseHunter and copy `data/casehunter.db` (or the con
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-Tests use temporary directories and cover: creating, editing, closing, and reopening cases; persistent notes; case separation; rejected cross-case links; foreign keys and cascading deletion; deduplication; invalid imports without writes; rollback after an SQLite failure during a transaction; provenance preservation; HTML report sections, unverified/disputed marking, empty-case reports, and exports against XSS and dangerous links; CSV formula neutralization; explicit mapping; and basic Streamlit navigation in Spanish and English with synthetic data.
+Tests use temporary directories and synthetic files, and cover: evidence attachments (SHA-256 recording, filename and content-type sanitization, case scoping, size limit, custody hash chain, tampered/missing file and rewritten-log detection, migration of databases created before attachments existed, export metadata without contents, and file removal on case deletion); creating, editing, closing, and reopening cases; persistent notes; case separation; rejected cross-case links; foreign keys and cascading deletion; deduplication; invalid imports without writes; rollback after an SQLite failure during a transaction; provenance preservation; HTML report sections, unverified/disputed marking, empty-case reports, and exports against XSS and dangerous links; CSV formula neutralization; explicit mapping; and basic Streamlit navigation in Spanish and English with synthetic data.
 
 ## Structure
 
-`app.py` contains the interface. `casehunter/storage.py` handles SQLite and validation. `casehunter/interchange.py` implements mapping, timelines, and exports. `hunter_common.py` is the self-contained copy of the suite’s shared contract and interface. No sibling repositories are modified.
+`app.py` contains the interface. `casehunter/storage.py` handles SQLite, validation, evidence attachments, and the custody log. `casehunter/interchange.py` implements mapping, timelines, and exports. `hunter_common.py` is the self-contained copy of the suite’s shared contract and interface. No sibling repositories are modified.
 
 ## License
 
