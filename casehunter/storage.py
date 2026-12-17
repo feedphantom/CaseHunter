@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -18,6 +20,12 @@ SEVERITIES = ("info", "low", "medium", "high", "critical")
 ENTITY_TYPES = ("domain", "ip", "organization", "actor", "threat-actor", "malware", "email", "username", "url", "hash", "keyword", "cve", "product", "technique", "other")
 CONFIDENCES = ("unknown", "low", "medium", "high")
 VALIDATIONS = ("unverified", "corroborated", "disputed")
+MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
+# "added", "verified" and "verification_failed" are only written by the
+# application itself; analysts may only record the manual event types.
+CUSTODY_EVENT_TYPES = ("added", "verified", "verification_failed", "accessed", "exported", "transferred", "note")
+MANUAL_CUSTODY_EVENT_TYPES = ("accessed", "exported", "transferred", "note")
+_GENESIS_HASH = "0" * 64
 
 
 def data_path() -> Path:
@@ -62,6 +70,30 @@ def _timestamp(value: str, name: str, required: bool = False) -> str:
     return value
 
 
+def _filename(value: Any) -> str:
+    """Display name only: the stored file is named by attachment ID, so a
+    hostile or accidental path in the original name can never escape the
+    attachments folder."""
+    value = _text(value, "filename", True, 1000).replace("\\", "/").rsplit("/", 1)[-1]
+    value = "".join(char for char in value if char >= " " and char != "\x7f").strip(" .")
+    if not value:
+        raise ValueError("filename: required")
+    return value[:255]
+
+
+def _content_type(value: Any) -> str:
+    value = _text(value or "", "content_type", limit=200).lower()
+    return value if re.fullmatch(r"[a-z0-9][a-z0-9.+-]*/[a-z0-9][a-z0-9.+-]*", value) else "application/octet-stream"
+
+
+def _event_hash(event: dict) -> str:
+    canonical = json.dumps({key: event[key] for key in (
+        "attachment_id", "case_id", "event_type", "actor", "note",
+        "attachment_sha256", "prev_hash", "created_at")},
+        ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 class Store:
     def __init__(self, path: str | Path | None = None):
         self.path = Path(path) if path is not None else data_path()
@@ -104,6 +136,26 @@ class Store:
                 );
                 CREATE INDEX IF NOT EXISTS finding_case ON findings(case_id);
                 CREATE INDEX IF NOT EXISTS note_case ON notes(case_id);
+                CREATE TABLE IF NOT EXISTS attachments (
+                    id TEXT PRIMARY KEY, case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+                    finding_id TEXT REFERENCES findings(id) ON DELETE SET NULL,
+                    filename TEXT NOT NULL, content_type TEXT NOT NULL,
+                    size_bytes INTEGER NOT NULL, sha256 TEXT NOT NULL,
+                    description TEXT NOT NULL, source TEXT NOT NULL,
+                    collected_by TEXT NOT NULL, collected_at TEXT NOT NULL,
+                    stored_name TEXT NOT NULL, created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS custody_events (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                    id TEXT NOT NULL UNIQUE,
+                    attachment_id TEXT NOT NULL REFERENCES attachments(id) ON DELETE CASCADE,
+                    case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+                    event_type TEXT NOT NULL, actor TEXT NOT NULL, note TEXT NOT NULL,
+                    attachment_sha256 TEXT NOT NULL, prev_hash TEXT NOT NULL,
+                    event_hash TEXT NOT NULL, created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS attachment_case ON attachments(case_id);
+                CREATE INDEX IF NOT EXISTS custody_attachment ON custody_events(attachment_id, seq);
             """)
 
     @contextmanager
@@ -167,7 +219,19 @@ class Store:
             row = self._case(conn, case_id)
             if confirmation != row["title"]:
                 raise ValueError("Confirmation does not match the case title")
+            stored = [item["stored_name"] for item in
+                      conn.execute("SELECT stored_name FROM attachments WHERE case_id=?", (case_id,))]
             conn.execute("DELETE FROM cases WHERE id=?", (case_id,))
+        # Attachment rows cascade with the case; remove their files too.
+        for stored_name in stored:
+            try:
+                (self.attachments_dir / stored_name).unlink(missing_ok=True)
+            except OSError:
+                pass
+        try:
+            (self.attachments_dir / case_id).rmdir()
+        except OSError:
+            pass
 
     def add_note(self, case_id: str, body: str) -> str:
         note_id = uuid.uuid4().hex
@@ -320,14 +384,205 @@ class Store:
                 self._add_entity(conn, case_id, entity["type"], entity["value"], entity.get("label", ""))
         return {"added": added, "skipped": skipped}
 
+    @property
+    def attachments_dir(self) -> Path:
+        """Evidence files live next to the database, never inside it."""
+        return self.path.parent / "attachments"
+
+    def _attachment_path(self, stored_name: str) -> Path:
+        path = (self.attachments_dir / stored_name).resolve()
+        if self.attachments_dir.resolve() not in path.parents:
+            raise ValueError("Attachment path escapes the attachments folder")
+        return path
+
+    @staticmethod
+    def _attachment(conn, case_id: str, attachment_id: str):
+        row = conn.execute("SELECT * FROM attachments WHERE case_id=? AND id=?",
+                           (case_id, attachment_id)).fetchone()
+        if row is None:
+            raise ValueError("Attachment not found in this case")
+        return row
+
+    def _append_custody(self, conn, attachment, event_type: str, actor: str, note: str) -> dict:
+        previous = conn.execute(
+            "SELECT event_hash FROM custody_events WHERE attachment_id=? ORDER BY seq DESC LIMIT 1",
+            (attachment["id"],)).fetchone()
+        event = {
+            "id": uuid.uuid4().hex, "attachment_id": attachment["id"], "case_id": attachment["case_id"],
+            "event_type": event_type, "actor": actor, "note": note,
+            "attachment_sha256": attachment["sha256"],
+            "prev_hash": previous["event_hash"] if previous else _GENESIS_HASH,
+            "created_at": utc_now(),
+        }
+        event["event_hash"] = _event_hash(event)
+        conn.execute(
+            "INSERT INTO custody_events(id,attachment_id,case_id,event_type,actor,note,"
+            "attachment_sha256,prev_hash,event_hash,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (event["id"], event["attachment_id"], event["case_id"], event_type, actor, note,
+             event["attachment_sha256"], event["prev_hash"], event["event_hash"], event["created_at"]))
+        return event
+
+    def add_attachment(self, case_id: str, filename: str, content: bytes, *, description: str = "",
+                       source: str = "", collected_by: str = "", collected_at: str = "",
+                       finding_id: str | None = None, content_type: str = "") -> str:
+        """Store one evidence file locally and open its custody log.
+
+        The SHA-256 is computed over the exact bytes received. The file is
+        never executed, previewed or sent anywhere by CaseHunter.
+        """
+        if not isinstance(content, (bytes, bytearray)):
+            raise ValueError("content: expected bytes")
+        if len(content) > MAX_ATTACHMENT_BYTES:
+            raise ValueError(f"content: exceeds {MAX_ATTACHMENT_BYTES // (1024 * 1024)} MiB")
+        attachment = {
+            "id": uuid.uuid4().hex, "case_id": case_id, "finding_id": finding_id or None,
+            "filename": _filename(filename), "content_type": _content_type(content_type),
+            "size_bytes": len(content), "sha256": hashlib.sha256(bytes(content)).hexdigest(),
+            "description": _text(description, "description"), "source": _text(source, "source", limit=1000),
+            "collected_by": _text(collected_by, "collected_by", limit=500),
+            "collected_at": _timestamp(collected_at, "collected_at"),
+            "stored_name": f"{case_id}/{uuid.uuid4().hex}.bin", "created_at": utc_now(),
+        }
+        # Validate case and finding scope before writing anything to disk.
+        with self.connection() as conn:
+            self._case(conn, case_id)
+            if attachment["finding_id"] and not conn.execute(
+                    "SELECT id FROM findings WHERE case_id=? AND id=?",
+                    (case_id, attachment["finding_id"])).fetchone():
+                raise ValueError("Finding not found in this case")
+        path = self._attachment_path(attachment["stored_name"])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name("." + path.name + ".tmp")
+        try:
+            with open(temporary, "wb") as handle:
+                handle.write(bytes(content))
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, path)
+            with self.connection() as conn:
+                self._case(conn, case_id)
+                conn.execute(
+                    "INSERT INTO attachments VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (attachment["id"], case_id, attachment["finding_id"], attachment["filename"],
+                     attachment["content_type"], attachment["size_bytes"], attachment["sha256"],
+                     attachment["description"], attachment["source"], attachment["collected_by"],
+                     attachment["collected_at"], attachment["stored_name"], attachment["created_at"]))
+                self._append_custody(conn, attachment, "added", attachment["collected_by"],
+                                     "Evidence file added to the case; SHA-256 recorded.")
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            path.unlink(missing_ok=True)
+            raise
+        return attachment["id"]
+
+    def list_attachments(self, case_id: str) -> list[dict]:
+        with self.connection() as conn:
+            self._case(conn, case_id)
+            return [dict(row) for row in conn.execute(
+                "SELECT * FROM attachments WHERE case_id=? ORDER BY created_at,id", (case_id,))]
+
+    def get_attachment(self, case_id: str, attachment_id: str) -> dict:
+        with self.connection() as conn:
+            self._case(conn, case_id)
+            return dict(self._attachment(conn, case_id, attachment_id))
+
+    def list_custody_events(self, case_id: str, attachment_id: str) -> list[dict]:
+        with self.connection() as conn:
+            self._case(conn, case_id)
+            self._attachment(conn, case_id, attachment_id)
+            return [dict(row) for row in conn.execute(
+                "SELECT * FROM custody_events WHERE case_id=? AND attachment_id=? ORDER BY seq",
+                (case_id, attachment_id))]
+
+    def log_custody_event(self, case_id: str, attachment_id: str, event_type: str,
+                          actor: str, note: str = "") -> dict:
+        """Record an analyst-declared custody event (access, export, transfer, note).
+
+        The actor is free text: CaseHunter has no accounts, so this records
+        who the analyst says acted, not an authenticated identity.
+        """
+        _choice(event_type, MANUAL_CUSTODY_EVENT_TYPES, "custody event type")
+        actor = _text(actor, "actor", True, 500)
+        note = _text(note, "note", event_type == "transferred", 5000)
+        with self.connection() as conn:
+            self._case(conn, case_id)
+            attachment = self._attachment(conn, case_id, attachment_id)
+            return self._append_custody(conn, attachment, event_type, actor, note)
+
+    def _hash_stored_file(self, attachment) -> tuple[str, int] | None:
+        path = self._attachment_path(attachment["stored_name"])
+        if not path.is_file():
+            return None
+        digest, size = hashlib.sha256(), 0
+        with open(path, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+                size += len(chunk)
+        return digest.hexdigest(), size
+
+    def verify_custody_chain(self, case_id: str, attachment_id: str) -> dict:
+        """Recompute the hash chain. Tamper-evident, not tamper-proof: anyone
+        who can rewrite the whole database could rebuild a consistent chain."""
+        attachment = self.get_attachment(case_id, attachment_id)
+        events = self.list_custody_events(case_id, attachment_id)
+        previous = _GENESIS_HASH
+        for event in events:
+            if (event["prev_hash"] != previous
+                    or event["attachment_sha256"] != attachment["sha256"]
+                    or event["event_hash"] != _event_hash(event)):
+                return {"ok": False, "events": len(events), "broken_at_seq": event["seq"]}
+            previous = event["event_hash"]
+        return {"ok": bool(events), "events": len(events), "broken_at_seq": None}
+
+    def verify_attachment(self, case_id: str, attachment_id: str, actor: str = "") -> dict:
+        """Re-hash the stored file, check the custody chain, and log the result."""
+        attachment = self.get_attachment(case_id, attachment_id)
+        found = self._hash_stored_file(attachment)
+        actual_sha, actual_size = found if found else ("", 0)
+        ok = found is not None and actual_sha == attachment["sha256"] and actual_size == attachment["size_bytes"]
+        chain = self.verify_custody_chain(case_id, attachment_id)
+        note = ("Stored file matches the recorded SHA-256." if ok else
+                "Stored file is missing." if found is None else
+                f"Stored file does NOT match: actual SHA-256 {actual_sha}, {actual_size} bytes.")
+        if not chain["ok"]:
+            note += " Custody chain check failed."
+        with self.connection() as conn:
+            row = self._attachment(conn, case_id, attachment_id)
+            self._append_custody(conn, row, "verified" if ok and chain["ok"] else "verification_failed",
+                                 _text(actor, "actor", limit=500), note)
+        return {"ok": ok, "chain_ok": chain["ok"], "expected_sha256": attachment["sha256"],
+                "actual_sha256": actual_sha, "expected_size": attachment["size_bytes"],
+                "actual_size": actual_size, "missing": found is None}
+
+    def read_attachment(self, case_id: str, attachment_id: str) -> bytes:
+        """Return the exact stored bytes, refusing if they no longer match
+        the recorded SHA-256. Reading does not log custody by itself; the
+        interface records an explicit export event when downloading."""
+        attachment = self.get_attachment(case_id, attachment_id)
+        path = self._attachment_path(attachment["stored_name"])
+        if not path.is_file():
+            raise ValueError("Attachment file is missing from local storage")
+        content = path.read_bytes()
+        if hashlib.sha256(content).hexdigest() != attachment["sha256"]:
+            raise ValueError("Attachment file does not match its recorded SHA-256; run verification")
+        return content
+
     def snapshot(self, case_id: str) -> dict:
-        return {"case": self.get_case(case_id), "findings": self.list_findings(case_id), "entities": self.list_entities(case_id), "links": self.list_links(case_id), "notes": self.list_notes(case_id)}
+        attachments = [{**row, "custody_events": self.list_custody_events(case_id, row["id"])}
+                       for row in self.list_attachments(case_id)]
+        return {"case": self.get_case(case_id), "findings": self.list_findings(case_id), "entities": self.list_entities(case_id), "links": self.list_links(case_id), "notes": self.list_notes(case_id), "attachments": attachments}
 
     def create_demo(self) -> str:
         case_id = self.create_case("DEMO · Synthetic investigation", "Synthetic training data. No attribution or external lookup has been performed.", "low", ["demo", "synthetic"])
         domain = self.add_entity(case_id, "domain", "example.test", "Synthetic domain")
         actor = self.add_entity(case_id, "actor", "Training actor", "Fictional label, no attribution")
         self.add_link(case_id, actor, domain, "Synthetic example relation; not an attribution")
-        self.add_finding(case_id, title="Synthetic observation for training", summary="Fictional event to demonstrate the evidence workflow. Analyst validation is still required.", source="CaseHunter synthetic demo", source_url="https://example.com", observed_at=utc_now(), event_at="2026-01-15T10:00:00+00:00", entity_values=["example.test"], severity="info", confidence="low", validation="unverified", kind="demo", evidence={"synthetic": True, "sample": "An invented observation, not a real indicator"})
+        finding_id = self.add_finding(case_id, title="Synthetic observation for training", summary="Fictional event to demonstrate the evidence workflow. Analyst validation is still required.", source="CaseHunter synthetic demo", source_url="https://example.com", observed_at=utc_now(), event_at="2026-01-15T10:00:00+00:00", entity_values=["example.test"], severity="info", confidence="low", validation="unverified", kind="demo", evidence={"synthetic": True, "sample": "An invented observation, not a real indicator"})
+        self.add_attachment(
+            case_id, "synthetic-evidence.txt",
+            b"Synthetic evidence file for training. No real indicator, no attribution.\n",
+            description="Fictional attachment demonstrating SHA-256 and the custody log.",
+            source="CaseHunter synthetic demo", collected_by="demo", finding_id=finding_id,
+            content_type="text/plain")
         self.add_note(case_id, "DEMO: This case contains synthetic data only. Review confidence and validation separately from severity.")
         return case_id

@@ -82,6 +82,12 @@ def export_bundle(snapshot: dict) -> bytes:
     result["case"] = snapshot["case"]
     result["notes"] = snapshot["notes"]
     result["entity_links"] = snapshot["links"]
+    # Attachment metadata and custody log only: file contents and local
+    # storage paths are never embedded in a bundle, and importing a bundle
+    # does not recreate attachments.
+    result["attachments"] = [
+        {key: value for key, value in row.items() if key != "stored_name"}
+        for row in snapshot.get("attachments") or []]
     return json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
 
 
@@ -154,6 +160,9 @@ def export_html(snapshot: dict, language: str = "es") -> bytes:
         "email": ("Correo electrónico", "Email"), "username": ("Nombre de usuario", "Username"),
         "event_at": ("Fecha del evento", "Event time"), "observed_at": ("Fecha de observación", "Observation time"),
         "note": ("Nota", "Note"),
+        "added": ("Añadido al expediente", "Added to case"), "verified": ("Verificado (SHA-256 coincide)", "Verified (SHA-256 matches)"),
+        "verification_failed": ("Verificación fallida", "Verification failed"), "accessed": ("Acceso registrado", "Access recorded"),
+        "exported": ("Exportado / descargado", "Exported / downloaded"), "transferred": ("Transferido", "Transferred"),
     }
 
     def label(value):
@@ -178,6 +187,7 @@ def export_html(snapshot: dict, language: str = "es") -> bytes:
     entities = snapshot.get("entities") or []
     links = snapshot.get("links") or []
     notes = snapshot.get("notes") or []
+    attachments = snapshot.get("attachments") or []
     counts = {state: sum(1 for row in findings if validation_of(row) == state)
               for state in ("unverified", "corroborated", "disputed")}
 
@@ -223,6 +233,7 @@ def export_html(snapshot: dict, language: str = "es") -> bytes:
             (tr("entidades", "entities"), len(entities)),
             (tr("vínculos", "links"), len(links)),
             (tr("notas", "notes"), len(notes)),
+            (tr("adjuntos de evidencia", "evidence attachments"), len(attachments)),
         )) + '</ul>')
     content.append(f'<p class="muted">{esc(tr("Las observaciones y relaciones no constituyen atribución automática. La confianza y la validación son valoraciones del analista.", "Observations and relations do not constitute automatic attribution. Confidence and validation are analyst assessments."))}</p></section>')
 
@@ -311,6 +322,40 @@ def export_html(snapshot: dict, language: str = "es") -> bytes:
     else:
         content.append(f'<p class="muted">{esc(tr("Sin fuentes registradas.", "No sources recorded."))}</p>')
     content.append(f'<p class="muted">{esc(tr("La procedencia completa de cada hallazgo (productor, ID externo e importación) figura junto al hallazgo. Las URLs no se han descargado para generar este informe.", "Full provenance for each finding (producer, external ID and import time) is shown with the finding. URLs were not downloaded to generate this report."))}</p></section>')
+
+    # --- Evidence attachments and chain of custody -------------------------
+    content.append(f'<section><h2>{esc(tr("Adjuntos de evidencia y cadena de custodia", "Evidence attachments and chain of custody"))} ({len(attachments)})</h2>')
+    if not attachments:
+        content.append(f'<p class="muted">{esc(tr("Este expediente no tiene adjuntos de evidencia.", "This case has no evidence attachments."))}</p>')
+    for row in attachments:
+        content.append(f'<article><h3>{esc(row.get("filename"))}</h3>')
+        if row.get("description"):
+            content.append(block(row["description"]))
+        meta = [
+            ("SHA-256", row.get("sha256") or "—"),
+            (tr("Tamaño (bytes)", "Size (bytes)"), row.get("size_bytes")),
+            (tr("Tipo declarado", "Declared type"), row.get("content_type") or "—"),
+            (tr("Fuente", "Source"), row.get("source") or "—"),
+            (tr("Recogido por", "Collected by"), row.get("collected_by") or "—"),
+            (tr("Recogido en", "Collected at"), row.get("collected_at") or "—"),
+            (tr("Añadido en", "Added at"), row.get("created_at") or "—"),
+            (tr("Hallazgo vinculado", "Linked finding"), row.get("finding_id") or "—"),
+        ]
+        content.append('<dl class="meta">' + "".join(
+            f'<div><dt>{esc(name)}</dt><dd>{esc(value)}</dd></div>' for name, value in meta) + '</dl>')
+        events = row.get("custody_events") or []
+        content.append(f'<h4>{esc(tr("Registro de cadena de custodia", "Chain-of-custody log"))} ({len(events)})</h4>')
+        if events:
+            content.append('<ul class="timeline">' + "".join(
+                f'<li>{esc(event.get("created_at"))} · <strong>{esc(label(event.get("event_type")))}</strong>'
+                + (f' · {esc(tr("por", "by"))} {esc(event["actor"])}' if event.get("actor") else "")
+                + (f'<div class="text">{esc(event["note"])}</div>' if event.get("note") else "")
+                + f'<div class="muted">event_hash: {esc(event.get("event_hash"))}<br>prev_hash: {esc(event.get("prev_hash"))}</div></li>'
+                for event in events) + '</ul>')
+        else:
+            content.append(f'<p class="muted">{esc(tr("Sin eventos de custodia registrados.", "No custody events recorded."))}</p>')
+        content.append('</article>')
+    content.append(f'<p class="muted">{esc(tr("Este informe incluye los metadatos, el SHA-256 y el registro de custodia de cada adjunto, pero no el contenido de los ficheros. El hash permite comprobar que un fichero no ha cambiado desde que se añadió si el registro no ha sido alterado; no demuestra el origen ni la autenticidad del contenido, y el actor de cada evento es texto declarado por el analista, sin cuentas ni firmas.", "This report includes the metadata of each attachment, SHA-256 and custody log, but not the file contents. The hash lets you check that a file has not changed since it was added if the log itself is unaltered; it does not prove the origin or authenticity of the content, and the actor of each event is analyst-declared text, with no accounts or signatures."))}</p></section>')
 
     # --- Notes -------------------------------------------------------------
     content.append(f'<section><h2>{esc(tr("Notas", "Notes"))} ({len(notes)})</h2>')
