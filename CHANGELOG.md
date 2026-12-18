@@ -8,7 +8,20 @@ been published yet.
 
 ## [Unreleased]
 
+### Added
+
 - Suite visual polish: common dark theme, header/footer with version and suite link, and a per-tool SVG icon/favicon (shared crosshair system). README corrected to seven tools with release links; `run.sh` added for macOS/Linux.
+- ATT&CK Navigator layer and MISP event exports from the Export tab,
+  alongside STIX 2.1. The Navigator layer (format 4.5) contains only
+  technique IDs recorded as technique entities or mentioned in finding
+  entity values, scored by analyst confidence with not-corroborated
+  techniques marked; it assumes the `enterprise-attack` domain because
+  cases record no ATT&CK domain, version or tactic. The MISP event is
+  exported unpublished, distribution "your organisation only", with
+  `to_ids: false` on every attribute and source labels kept out of the
+  Attribution category. Neither export includes raw evidence, attachment
+  contents, custody logs or local paths, and neither makes an automatic
+  attribution; see the README for the exact limits.
 
 ## [1.1.0] - 2026-12-17
 
