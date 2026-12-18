@@ -12,7 +12,7 @@ import streamlit as st
 from hunter_common import load_bundle, safe_web_url, setup_page, t, utc_now
 from casehunter.interchange import MAX_UPLOAD, export_bundle, export_csv, export_html, mapped_bundle, read_legacy, timeline
 from casehunter.stix_export import export_stix
-from casehunter.storage import CONFIDENCES, ENTITY_TYPES, MANUAL_CUSTODY_EVENT_TYPES, MAX_ATTACHMENT_BYTES, PRIORITIES, SEVERITIES, STATUSES, VALIDATIONS, Store, data_path
+from casehunter.storage import CONFIDENCES, ENTITY_TYPES, MANUAL_CUSTODY_EVENT_TYPES, MAX_ATTACHMENT_BYTES, PRIORITIES, SEVERITIES, STATUSES, TASK_STATUSES, VALIDATIONS, Store, data_path
 from casehunter.graph import render_graph
 from casehunter.inbox import index_cases, process_inbox
 from hunter_osint import render_enrichment
@@ -51,6 +51,11 @@ def label(value: str) -> str:
         "keyword": ("Palabra clave", "Keyword"), "cve": ("CVE", "CVE"), "product": ("Producto", "Product"), "technique": ("Técnica", "Technique"), "other": ("Otro", "Other"),
         "threat-actor": ("Actor de amenaza (etiqueta de fuente)", "Threat actor (source label)"), "malware": ("Malware (etiqueta de fuente)", "Malware (source label)"), "email": ("Correo electrónico", "Email"), "username": ("Nombre de usuario", "Username"),
         "event_at": ("Fecha del evento", "Event time"), "observed_at": ("Fecha de observación", "Observation time"), "note": ("Nota", "Note"),
+        "entity": ("Entidad añadida", "Entity added"), "attachment": ("Adjunto de evidencia", "Evidence attachment"),
+        "custody": ("Evento de custodia", "Custody event"), "task": ("Tarea creada", "Task created"),
+        "task_due": ("Tarea vence", "Task due"), "task_done": ("Tarea completada", "Task completed"),
+        "todo": ("Pendiente", "To do"), "doing": ("En curso", "Doing"),
+        "blocked": ("Bloqueada", "Blocked"), "done": ("Hecha", "Done"),
         "added": ("Añadido al expediente", "Added to case"), "verified": ("Verificado (SHA-256 coincide)", "Verified (SHA-256 matches)"),
         "verification_failed": ("Verificación fallida", "Verification failed"), "accessed": ("Acceso", "Access"),
         "exported": ("Exportado / descargado", "Exported / downloaded"), "transferred": ("Transferencia", "Transfer"),
@@ -307,6 +312,92 @@ def notes_view(store, case_id):
         st.divider()
 
 
+def tasks_view(store, case_id):
+    st.caption(t(
+        "Checklist local del expediente: responsable (texto declarado, sin "
+        "cuentas ni notificaciones), estado, prioridad y fecha de "
+        "vencimiento. Las tareas aparecen también en la cronología.",
+        "Local case checklist: assignee (declared text, no accounts or "
+        "notifications), status, priority and due date. Tasks also appear "
+        "on the timeline."))
+    with st.form("new_task_" + case_id, clear_on_submit=True):
+        title = st.text_input(t("Nueva tarea", "New task"), max_chars=500)
+        a, b, c, d = st.columns(4)
+        assignee = a.text_input(t("Responsable", "Assignee"), max_chars=200)
+        status = b.selectbox(t("Estado", "Status"), TASK_STATUSES,
+                             format_func=label)
+        priority = c.selectbox(t("Prioridad", "Priority"), PRIORITIES,
+                               index=1, format_func=label)
+        due = d.date_input(t("Vencimiento (opcional)",
+                             "Due date (optional)"), value=None)
+        if st.form_submit_button(t("Añadir tarea", "Add task"),
+                                 type="primary"):
+            try:
+                store.add_task(case_id, title, assignee, status, priority,
+                               due.isoformat() if due else "")
+                done(t("Tarea añadida.", "Task added."))
+            except (ValueError, sqlite3.Error) as error:
+                fail(error)
+    tasks = store.list_tasks(case_id)
+    if not tasks:
+        st.info(t("Todavía no hay tareas en este expediente.",
+                  "No tasks in this case yet."))
+        return
+    open_tasks = [row for row in tasks if row["status"] != "done"]
+    a, b = st.columns(2)
+    a.metric(t("Tareas abiertas", "Open tasks"), len(open_tasks))
+    b.metric(t("Completadas", "Completed"), len(tasks) - len(open_tasks))
+    st.dataframe(
+        [{t("Tarea", "Task"): row["title"],
+          t("Responsable", "Assignee"): row["assignee"] or "—",
+          t("Estado", "Status"): label(row["status"]),
+          t("Prioridad", "Priority"): label(row["priority"]),
+          t("Vence", "Due"): row["due_date"] or "—",
+          t("Completada", "Completed"): row["completed_at"] or "—"}
+         for row in tasks],
+        hide_index=True, width="stretch")
+    by_id = {row["id"]: row for row in tasks}
+    selected = st.selectbox(
+        t("Editar tarea", "Edit task"), list(by_id),
+        format_func=lambda value: by_id[value]["title"],
+        key="task_selector_" + case_id)
+    row = by_id[selected]
+    with st.form("edit_task_" + selected):
+        title = st.text_input(t("Título", "Title"), value=row["title"],
+                              max_chars=500)
+        a, b, c, d = st.columns(4)
+        assignee = a.text_input(t("Responsable", "Assignee"),
+                                value=row["assignee"], max_chars=200)
+        status = b.selectbox(t("Estado", "Status"), TASK_STATUSES,
+                             index=TASK_STATUSES.index(row["status"]),
+                             format_func=label)
+        priority = c.selectbox(t("Prioridad", "Priority"), PRIORITIES,
+                               index=PRIORITIES.index(row["priority"]),
+                               format_func=label)
+        from datetime import date as _date
+        due = d.date_input(
+            t("Vencimiento (opcional)", "Due date (optional)"),
+            value=_date.fromisoformat(row["due_date"])
+            if row["due_date"] else None)
+        if st.form_submit_button(t("Guardar tarea", "Save task"),
+                                 type="primary"):
+            try:
+                store.update_task(case_id, selected, title=title,
+                                  assignee=assignee, status=status,
+                                  priority=priority,
+                                  due_date=due.isoformat() if due else "")
+                done(t("Tarea actualizada.", "Task updated."))
+            except (ValueError, sqlite3.Error) as error:
+                fail(error)
+    if st.button(t("Eliminar tarea seleccionada",
+                   "Delete selected task"), key="delete_task_" + case_id):
+        try:
+            store.delete_task(case_id, selected)
+            done(t("Tarea eliminada.", "Task deleted."))
+        except (ValueError, sqlite3.Error) as error:
+            fail(error)
+
+
 def import_view(store, case_id):
     st.caption(t("Nada se importa hasta pulsar el botón de confirmación. Los ficheros se leen localmente y no se descargan sus URLs.", "Nothing is imported until you press the confirmation button. Files are read locally and their URLs are not downloaded."))
     mode = st.radio(t("Formato de entrada", "Input format"), ["bundle", "legacy"], format_func=lambda value: "hunter.bundle/v1" if value == "bundle" else t("JSON/CSV de APTHunter, InfoHunter u otra fuente · mapeo explícito", "APTHunter, InfoHunter or other JSON/CSV · explicit mapping"))
@@ -434,7 +525,7 @@ def main():
     st.subheader(case["title"])
     if "demo" in case["tags"]:
         st.info(t("DEMO: todos los datos de este expediente son sintéticos.", "DEMO: all data in this case is synthetic."))
-    tabs = st.tabs([t("Expediente", "Case"), t("Hallazgos", "Findings"), t("Evidencia", "Evidence"), t("Entidades", "Entities"), t("Notas", "Notes"), t("Cronología", "Timeline"), t("Importar", "Import"), t("Exportar", "Export")])
+    tabs = st.tabs([t("Expediente", "Case"), t("Hallazgos", "Findings"), t("Evidencia", "Evidence"), t("Entidades", "Entities"), t("Notas", "Notes"), t("Cronología", "Timeline"), t("Tareas", "Tasks"), t("Importar", "Import"), t("Exportar", "Export")])
     with tabs[0]:
         with st.form("edit_case_" + case_id):
             title = st.text_input(t("Título del expediente", "Case title"), value=case["title"], max_chars=300)
@@ -471,14 +562,17 @@ def main():
     with tabs[4]:
         notes_view(store, case_id)
     with tabs[5]:
-        st.caption(t("event_at indica cuándo sucedió el evento; observed_at, cuándo se observó. Se muestran por separado y las notas usan su fecha de creación.", "event_at records when the event occurred; observed_at records when it was observed. They are shown separately; notes use their creation time."))
+        st.caption(t("Cronología unificada: hallazgos, entidades, notas, adjuntos y custodia, y tareas. event_at indica cuándo sucedió el evento; observed_at, cuándo se observó: se muestran por separado. El resto usa su fecha local de creación; el vencimiento de una tarea es una fecha, no una hora.", "Unified timeline: findings, entities, notes, attachments and custody, and tasks. event_at records when the event occurred; observed_at records when it was observed: they are shown separately. Everything else uses its local creation time; a task due date is a calendar date, not a time."))
         search = st.text_input(t("Buscar en la cronología", "Search timeline"), key="timeline_search_" + case_id)
-        kinds = st.multiselect(t("Tipos de entrada", "Entry types"), ["event_at", "observed_at", "note"], default=["event_at", "observed_at", "note"], format_func=label)
+        timeline_kinds = ["event_at", "observed_at", "entity", "note", "attachment", "custody", "task", "task_due", "task_done"]
+        kinds = st.multiselect(t("Tipos de entrada", "Entry types"), timeline_kinds, default=timeline_kinds, format_func=label)
         events = [row for row in timeline(snapshot, search) if row["type"] in kinds]
         st.dataframe([{t("Fecha", "Date"): row["date"], t("Tipo", "Type"): label(row["type"]), t("Contenido", "Content"): row["title"], t("Procedencia", "Provenance"): row["source"]} for row in events], hide_index=True, width="stretch")
     with tabs[6]:
-        import_view(store, case_id)
+        tasks_view(store, case_id)
     with tabs[7]:
+        import_view(store, case_id)
+    with tabs[8]:
         st.caption(t("El informe HTML es autónomo, imprimible (puedes guardarlo como PDF desde el navegador) y no carga recursos externos; incluye resumen, hallazgos, entidades, línea temporal y fuentes/procedencia, marcando con ⚠ lo sin verificar o cuestionado. El CSV neutraliza fórmulas. El bundle permite trasladar hallazgos y entidades entre las aplicaciones de la suite. La exportación STIX 2.1 genera un bundle para herramientas CTI: identidad, agrupación e informe del expediente, observables e indicadores (tipo «unknown», sin afirmar que sean maliciosos), notas y vínculos como relaciones «related-to»; lo sin verificar o cuestionado queda etiquetado como tal y no se incluye la evidencia en bruto, el contenido de adjuntos ni rutas locales.", "The HTML report is standalone, printable (you can save it as PDF from the browser) and loads no external resources; it includes a summary, findings, entities, timeline and sources/provenance, marking unverified or disputed items with ⚠. CSV formulas are neutralized. The bundle transfers findings and entities between suite applications. The STIX 2.1 export builds a bundle for CTI tools: identity, case grouping and report, observables and indicators (type \"unknown\", with no claim that they are malicious), notes and links as \"related-to\" relationships; unverified or disputed items stay labeled as such, and raw evidence, attachment contents and local paths are not included."))
         language = st.selectbox(t("Idioma del informe HTML", "HTML report language"), ["es", "en"], index=0 if st.session_state.get("ui_language") == "es" else 1, format_func=lambda value: "Español" if value == "es" else "English")
         try:

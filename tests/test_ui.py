@@ -27,7 +27,7 @@ class InterfaceTests(unittest.TestCase):
         self.assert_clean()
         self.assertEqual(self.app.metric[2].value, "1")
         self.assertEqual(self.app.metric[3].value, "2")
-        self.assertEqual(len(self.app.tabs), 8)
+        self.assertEqual(len(self.app.tabs), 9)
         self.assertEqual(self.app.metric[4].value, "1")
         self.app.selectbox(key="ui_language").select("en").run(timeout=30)
         self.assert_clean()
