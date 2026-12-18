@@ -39,6 +39,8 @@ from casehunter.storage import (
 from casehunter.tlp import DEFAULT_TLP, TLP_LEVELS
 from hunter_common import load_bundle, render_brand_footer, safe_web_url, setup_page, t, utc_now
 from hunter_osint import render_enrichment
+from ui_states import (EXPORT_SHORTCUT, empty_state, error_state,
+                       render_ui_preferences, table_row_height)
 
 
 def sync_workspace(store, *, reindex=True):
@@ -140,9 +142,9 @@ def findings_view(store, case_id):
     rows = store.list_findings(case_id, search, severity, validation)
     st.caption(t(f"{len(rows)} hallazgos coincidentes", f"{len(rows)} matching findings"))
     if not rows:
-        st.info(t("No hay hallazgos para estos filtros.", "No findings match these filters."))
+        empty_state(filtered=True)
         return
-    st.dataframe([{t("Título", "Title"): row["title"], t("Severidad", "Severity"): label(row["severity"]), t("Validación", "Validation"): label(row["validation"]), t("Procedencia", "Provenance"): row["producer"], "observed_at": row["observed_at"], "event_at": row["event_at"]} for row in rows], hide_index=True, width="stretch")
+    st.dataframe([{t("Título", "Title"): row["title"], t("Severidad", "Severity"): label(row["severity"]), t("Validación", "Validation"): label(row["validation"]), t("Procedencia", "Provenance"): row["producer"], "observed_at": row["observed_at"], "event_at": row["event_at"]} for row in rows], hide_index=True, width="stretch", row_height=table_row_height(), alt=t("Tabla de hallazgos del expediente", "Case findings table"))
     pages = math.ceil(len(rows) / 10)
     page = st.selectbox(t("Página de detalles", "Details page"), list(range(1, pages + 1)), key="finding_page_" + case_id)
     for row in rows[(page - 1) * 10:page * 10]:
@@ -200,7 +202,7 @@ def evidence_view(store, case_id):
     attachments = store.list_attachments(case_id)
     st.caption(t(f"{len(attachments)} adjuntos de evidencia", f"{len(attachments)} evidence attachments"))
     if not attachments:
-        st.info(t("Este expediente todavía no tiene adjuntos de evidencia.", "This case has no evidence attachments yet."))
+        empty_state(t("Este expediente todavía no tiene adjuntos de evidencia.", "This case has no evidence attachments yet."))
         return
     st.dataframe([{t("Fichero", "File"): row["filename"], t("Bytes", "Bytes"): row["size_bytes"],
                    "SHA-256": row["sha256"][:16] + "…", t("Añadido", "Added"): row["created_at"]} for row in attachments],
@@ -485,10 +487,11 @@ def import_view(store, case_id):
 
 def main():
     setup_page("CaseHunter", t("Expedientes, evidencia y seguimiento de investigaciones en un espacio local.", "Cases, evidence and investigation tracking in a local workspace."), "🗂️")
+    render_ui_preferences()
     try:
         store = Store()
     except (OSError, sqlite3.Error) as error:
-        st.error(t("No se puede abrir el almacén local: ", "Cannot open local storage: ") + str(error))
+        error_state(t("No se puede abrir el almacén local: ", "Cannot open local storage: ") + str(error))
         st.stop()
     result = sync_workspace(store)
     if result['delivered']:
@@ -519,7 +522,7 @@ def main():
             fail(error)
     cases = store.list_cases()
     if not cases:
-        st.info(t("Crea tu primer expediente en el panel lateral o explora una demo sintética.", "Create your first case in the sidebar or explore a synthetic demo."))
+        empty_state(t("Crea tu primer expediente en el panel lateral o explora una demo sintética.", "Create your first case in the sidebar or explore a synthetic demo."))
         st.caption(t("CaseHunter trabaja con archivos locales. No consulta fuentes externas al arrancar.", "CaseHunter works with local files. It does not query external sources at startup."))
         return
     by_id = {row["id"]: row for row in cases}
@@ -603,7 +606,7 @@ def main():
         try:
             a, b, c, d = st.columns(4)
             a.download_button(t("Descargar informe PDF", "Download PDF report"), export_pdf(snapshot, language, tlp), file_name="casehunter-" + case_id[:8] + ".pdf", mime="application/pdf", width="stretch")
-            b.download_button(t("Descargar informe HTML", "Download HTML report"), export_html(snapshot, language, tlp), file_name="casehunter-" + case_id[:8] + ".html", mime="text/html", width="stretch")
+            b.download_button(t("Descargar informe HTML", "Download HTML report"), export_html(snapshot, language, tlp), file_name="casehunter-" + case_id[:8] + ".html", mime="text/html", width="stretch", shortcut=EXPORT_SHORTCUT)
             c.download_button(t("Descargar bundle JSON", "Download JSON bundle"), export_bundle(snapshot, tlp), file_name="casehunter-" + case_id[:8] + ".json", mime="application/json", width="stretch")
             d.download_button(t("Descargar hallazgos CSV", "Download findings CSV"), export_csv(snapshot), file_name="casehunter-" + case_id[:8] + ".csv", mime="text/csv", width="stretch")
             e, f, g = st.columns(3)

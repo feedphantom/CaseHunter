@@ -30,7 +30,9 @@ class BrandingTests(unittest.TestCase):
         config = (ROOT / ".streamlit" / "config.toml").read_text(encoding="utf-8")
         self.assertIn("[theme]", config)
         self.assertIn('base = "dark"', config)
-        self.assertIn('primaryColor = "#ff4b62"', config)
+        # #d92b47, not the #ff4b62 suite accent: white button text on the
+        # accent is only 3.26:1, below WCAG AA (see docs/ui-accessibility.md).
+        self.assertIn('primaryColor = "#d92b47"', config)
 
     def test_launchers_and_lockfile_exist(self):
         for filename in ("run.sh", "run.ps1", "requirements-lock.txt"):
