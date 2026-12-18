@@ -10,6 +10,16 @@ been published yet.
 
 ### Added
 
+- Per-case task checklist (**Tasks** tab, ES/EN): assignee as
+  analyst-declared text (no accounts or notifications), status
+  (to do/doing/blocked/done), priority and optional due date, stored in
+  SQLite scoped to the case, included in the snapshot, the JSON bundle
+  `tasks` extension and the HTML report. The synthetic demo case carries
+  two demo tasks.
+- Unified timeline: findings (`event_at`/`observed_at` still separate),
+  entities, notes, evidence attachments and custody events, and task
+  creation/due/completion in one searchable, type-filterable list, in the
+  UI and the HTML report.
 - Professional PDF case report from the Export tab (Spanish/English):
   cover, contents, executive summary, findings and entities with
   verification state, timeline, static evidence graph (capped at 60

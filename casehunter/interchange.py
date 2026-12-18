@@ -127,29 +127,29 @@ def timeline(snapshot: dict, search: str = "") -> list[dict]:
     for row in snapshot.get("findings") or []:
         for field in ("event_at", "observed_at"):
             if row.get(field):
-                items.append({"date": row[field], "type": field, "title": row["title"], "detail": row.get("summary", ""), "source": row.get("producer", ""), "id": row["id"]})
+                items.append({"date": row[field], "type": field, "title": row["title"], "detail": row.get("summary", ""), "source": row.get("producer", ""), "id": row.get("id", "")})
     for row in snapshot.get("entities") or []:
         if row.get("created_at"):
             items.append({"date": row["created_at"], "type": "entity",
                           "title": f"{row.get('type', '')}: {row.get('value', '')}",
                           "detail": row.get("label", ""), "source": "CaseHunter",
-                          "id": row["id"]})
+                          "id": row.get("id", "")})
     for row in snapshot.get("notes") or []:
-        items.append({"date": row["created_at"], "type": "note", "title": row["body"], "detail": "", "source": "CaseHunter", "id": row["id"]})
+        items.append({"date": row["created_at"], "type": "note", "title": row["body"], "detail": "", "source": "CaseHunter", "id": row.get("id", "")})
     for row in snapshot.get("attachments") or []:
         if row.get("created_at"):
             items.append({"date": row["created_at"], "type": "attachment",
                           "title": row.get("filename", ""),
                           "detail": row.get("description", ""),
                           "source": row.get("source", "") or "CaseHunter",
-                          "id": row["id"]})
+                          "id": row.get("id", "")})
         for event in row.get("custody_events") or []:
             if event.get("created_at"):
                 items.append({"date": event["created_at"], "type": "custody",
                               "title": f"{row.get('filename', '')} · {event.get('event_type', '')}",
                               "detail": event.get("note", ""),
                               "source": event.get("actor", "") or "CaseHunter",
-                              "id": event.get("id", row["id"])})
+                              "id": event.get("id", row.get("id", ""))})
     for row in snapshot.get("tasks") or []:
         detail = " · ".join(part for part in (
             row.get("status", ""), row.get("assignee", ""),
@@ -158,17 +158,17 @@ def timeline(snapshot: dict, search: str = "") -> list[dict]:
             items.append({"date": row["created_at"], "type": "task",
                           "title": row.get("title", ""), "detail": detail,
                           "source": row.get("assignee", "") or "CaseHunter",
-                          "id": row["id"]})
+                          "id": row.get("id", "")})
         if row.get("due_date") and row.get("status") != "done":
             items.append({"date": row["due_date"], "type": "task_due",
                           "title": row.get("title", ""), "detail": detail,
                           "source": row.get("assignee", "") or "CaseHunter",
-                          "id": row["id"]})
+                          "id": row.get("id", "")})
         if row.get("completed_at"):
             items.append({"date": row["completed_at"], "type": "task_done",
                           "title": row.get("title", ""), "detail": detail,
                           "source": row.get("assignee", "") or "CaseHunter",
-                          "id": row["id"]})
+                          "id": row.get("id", "")})
     needle = search.strip().casefold()
     items = [row for row in items if not needle or needle in " ".join(str(v) for v in row.values()).casefold()]
 
