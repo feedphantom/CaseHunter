@@ -9,7 +9,7 @@ import sqlite3
 
 import streamlit as st
 
-from hunter_common import load_bundle, safe_web_url, setup_page, t, utc_now
+from hunter_common import load_bundle, safe_web_url, setup_page, t, utc_now, render_brand_footer
 from casehunter.interchange import MAX_UPLOAD, export_bundle, export_csv, export_html, mapped_bundle, read_legacy, timeline
 from casehunter.stix_export import export_stix
 from casehunter.storage import CONFIDENCES, ENTITY_TYPES, MANUAL_CUSTODY_EVENT_TYPES, MAX_ATTACHMENT_BYTES, PRIORITIES, SEVERITIES, STATUSES, VALIDATIONS, Store, data_path
@@ -490,6 +490,9 @@ def main():
         except (ValueError, TypeError) as error:
             fail(error)
         st.info(t("Las notas, metadatos del expediente, vínculos y metadatos de adjuntos con su registro de custodia también se incluyen como extensiones en el JSON y en el informe HTML; el contenido de los ficheros adjuntos no se incluye en ninguna exportación. Al importar un bundle se incorporan hallazgos y entidades; no se fusionan expedientes, notas, vínculos ni adjuntos.", "Notes, case metadata, links and attachment metadata with its custody log are also included as JSON extensions and in the HTML report; attachment file contents are not included in any export. Bundle import adds findings and entities; it does not merge cases, notes, links or attachments."))
+
+
+    render_brand_footer("CaseHunter")
 
 
 if __name__ == "__main__":
