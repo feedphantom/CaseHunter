@@ -12,6 +12,7 @@ import streamlit as st
 from hunter_common import load_bundle, safe_web_url, setup_page, t, utc_now
 from casehunter.interchange import MAX_UPLOAD, export_bundle, export_csv, export_html, mapped_bundle, read_legacy, timeline
 from casehunter.stix_export import export_stix
+from casehunter.cti_import import parse_cti_import
 from casehunter.storage import CONFIDENCES, ENTITY_TYPES, MANUAL_CUSTODY_EVENT_TYPES, MAX_ATTACHMENT_BYTES, PRIORITIES, SEVERITIES, STATUSES, VALIDATIONS, Store, data_path
 from casehunter.graph import render_graph
 from casehunter.inbox import index_cases, process_inbox
@@ -309,8 +310,8 @@ def notes_view(store, case_id):
 
 def import_view(store, case_id):
     st.caption(t("Nada se importa hasta pulsar el botón de confirmación. Los ficheros se leen localmente y no se descargan sus URLs.", "Nothing is imported until you press the confirmation button. Files are read locally and their URLs are not downloaded."))
-    mode = st.radio(t("Formato de entrada", "Input format"), ["bundle", "legacy"], format_func=lambda value: "hunter.bundle/v1" if value == "bundle" else t("JSON/CSV de APTHunter, InfoHunter u otra fuente · mapeo explícito", "APTHunter, InfoHunter or other JSON/CSV · explicit mapping"))
-    upload = st.file_uploader(t("Archivo JSON o CSV · máximo 10 MB", "JSON or CSV file · maximum 10 MB"), type=["json"] if mode == "bundle" else ["json", "csv"], key="upload_" + mode + case_id)
+    mode = st.radio(t("Formato de entrada", "Input format"), ["bundle", "cti", "legacy"], format_func=lambda value: "hunter.bundle/v1" if value == "bundle" else "STIX 2.1 / MISP" if value == "cti" else t("JSON/CSV de APTHunter, InfoHunter u otra fuente · mapeo explícito", "APTHunter, InfoHunter or other JSON/CSV · explicit mapping"))
+    upload = st.file_uploader(t("Archivo JSON o CSV · máximo 10 MB", "JSON or CSV file · maximum 10 MB"), type=["json"] if mode in ("bundle", "cti") else ["json", "csv"], key="upload_" + mode + case_id)
     if upload is None:
         return
     raw = upload.getvalue()
@@ -320,6 +321,14 @@ def import_view(store, case_id):
     try:
         if mode == "bundle":
             bundle = load_bundle(raw)
+        elif mode == "cti":
+            st.info(t("STIX 2.1 y MISP de terceros entran siempre sin verificar y con confianza sin valorar, diga lo que diga el archivo (confianza STIX, to_ids o distribución MISP solo quedan como procedencia). Se redactan rutas locales y valores con pinta de credencial, no se descargan URLs ni se importan adjuntos MISP, y las relaciones STIX no se recrean como vínculos del expediente.", "Third-party STIX 2.1 and MISP always enter unverified with unassessed confidence, whatever the file claims (STIX confidence, MISP to_ids or distribution are kept only as provenance). Local paths and credential-looking values are redacted, URLs are not downloaded, MISP attachments are not imported, and STIX relationships are not recreated as case links."))
+            imported = parse_cti_import(raw, upload.name)
+            bundle = imported["bundle"]
+            stats = imported["stats"]
+            st.caption(t(f"Formato detectado: {imported['format']} · {stats['objects']} objetos/atributos · {stats['redactions']} redacciones · omitidos: {stats['skipped'] or 'ninguno'}", f"Detected format: {imported['format']} · {stats['objects']} objects/attributes · {stats['redactions']} redactions · skipped: {stats['skipped'] or 'none'}"))
+            for warning in imported["warnings"]:
+                st.warning(warning)
         else:
             st.info(t("No se presupone que los formatos anteriores de APTHunter o InfoHunter compartan un contrato. Selecciona las columnas y revisa la vista previa.", "Previous APTHunter or InfoHunter exports are not assumed to share a contract. Select columns and review the preview."))
             extension = upload.name.rsplit(".", 1)[-1].lower()
