@@ -40,8 +40,7 @@ from casehunter.storage import (
 from casehunter.tlp import DEFAULT_TLP, TLP_LEVELS
 from hunter_common import load_bundle, render_brand_footer, safe_web_url, setup_page, t, utc_now
 from hunter_osint import render_enrichment
-from ui_states import (EXPORT_SHORTCUT, empty_state, error_state,
-                       render_ui_preferences, table_row_height)
+from ui_states import EXPORT_SHORTCUT, empty_state, error_state, render_ui_preferences, table_row_height
 
 
 def sync_workspace(store, *, reindex=True):

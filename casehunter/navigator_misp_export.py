@@ -36,9 +36,7 @@ import ipaddress
 import json
 import re
 import uuid
-from datetime import datetime, timezone
-
-from hunter_common import safe_web_url, utc_now
+from datetime import UTC, datetime
 
 # Reuse the STIX export's redaction and assessment rules verbatim so the
 # three CTI exports cannot drift apart on what is safe to share.
@@ -52,6 +50,7 @@ from casehunter.stix_export import (
     _scrub,
     _validation,
 )
+from hunter_common import safe_web_url, utc_now
 
 _NAMESPACE = uuid.uuid5(
     uuid.NAMESPACE_URL, "https://github.com/feedphantom/CaseHunter/cti-exports")
@@ -69,9 +68,9 @@ def _exported_at(exported_at: str | None) -> datetime:
             except ValueError:
                 continue
             if parsed.tzinfo is None:
-                parsed = parsed.replace(tzinfo=timezone.utc)
-            return parsed.astimezone(timezone.utc)
-    return datetime.now(timezone.utc)
+                parsed = parsed.replace(tzinfo=UTC)
+            return parsed.astimezone(UTC)
+    return datetime.now(UTC)
 
 
 def _mentions(findings: list[dict]) -> dict[str, list[dict]]:
@@ -549,7 +548,7 @@ def export_misp(snapshot: dict, exported_at: str | None = None) -> bytes:
         filename = _scrub(attachment.get("filename")).strip()[:255]
         custody = attachment.get("custody_events") or []
         add("Artifacts dropped", "sha256", digest,
-            f"Evidence attachment SHA-256"
+            "Evidence attachment SHA-256"
             + (f" ({filename})" if filename else "")
             + f"; custody events recorded in CaseHunter: {len(custody)} "
             "(file contents and the custody log itself are not exported). "

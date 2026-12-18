@@ -28,8 +28,7 @@ from hunter_common import utc_now
 
 from .graph import graph_data
 from .interchange import timeline
-from .report_template import (build_report_pdf, bullets, data_table, esc,
-                              styles, warning_box)
+from .report_template import build_report_pdf, bullets, data_table, esc, styles, warning_box
 from .tlp import normalize_tlp, tlp_guidance
 
 _TECHNIQUE = re.compile(r"^T\d{4}(?:\.\d{3})?$", re.I)
