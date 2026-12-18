@@ -1,7 +1,7 @@
 import json
+import os
 import tempfile
 import unittest
-import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -113,6 +113,22 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual({row['type'] for row in self.store.list_entities(self.case)}, {row['type'] for row in entities})
         self.assertEqual(self.store.list_findings(self.case)[0]['validation'], 'unverified')
 
+    def test_reversehunter_entity_types_import(self):
+        # ReverseHunter static triage emits these entity types; rejecting any
+        # one of them rejects the whole bundle (suite demo step 6).
+        entities = [{'type': kind, 'value': value} for kind, value in [
+            ('hash_md5', 'da803867f1e3f8983e3049c29190bbcc'),
+            ('hash_sha1', '0d468234ecb46f42f09cd193050ff17b012d752d'),
+            ('hash_sha256', '6ef063c578295f35389c726da9ef474a6a3458d8903de6f8bd650a0eba8f7033'),
+            ('registry_key', r'HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Demo'),
+            ('mutex', r'Global\ReverseHunterDemoMutex')]]
+        bundle = make_bundle('ReverseHunter', self.bundle['findings'], entities)
+        result = self.store.import_bundle(self.case, bundle)
+        self.assertEqual(result['added'], len(self.bundle['findings']))
+        self.assertEqual({row['type'] for row in self.store.list_entities(self.case)},
+                         {row['type'] for row in entities})
+        self.assertEqual(self.store.list_findings(self.case)[0]['validation'], 'unverified')
+
     def test_large_evidence_is_preserved_in_case_with_explicit_index_pointer(self):
         self.store.add_finding(self.case, title='Large source evidence', evidence={'raw': 'x' * (300 * 1024)})
         bridge = BridgeFixture([])
@@ -122,7 +138,7 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_graph_escapes_all_untrusted_content_and_retains_detail(self):
         value = '</script><img src=x onerror=alert(1)>\u2028'
-        entity = self.store.add_entity(self.case, 'other', value, '" quoted')
+        self.store.add_entity(self.case, 'other', value, '" quoted')
         self.store.add_finding(self.case, title=value, entity_values=[value], source='Hostile <source>', confidence='low', evidence={'raw': value})
         snapshot = self.store.snapshot(self.case)
         data = graph_data(snapshot)

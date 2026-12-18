@@ -6,7 +6,15 @@ import unittest
 from html.parser import HTMLParser
 from pathlib import Path
 
-from casehunter.interchange import csv_safe, export_bundle, export_csv, export_html, mapped_bundle, read_legacy, timeline
+from casehunter.interchange import (
+    csv_safe,
+    export_bundle,
+    export_csv,
+    export_html,
+    mapped_bundle,
+    read_legacy,
+    timeline,
+)
 from casehunter.storage import Store
 from hunter_common import load_bundle
 
@@ -101,9 +109,87 @@ class InterchangeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             mapped_bundle([{"title": "x"}], {}, "legacy")
 
+    def test_report_has_summary_sections_sources_timeline_and_print_css(self):
+        # A second finding from the same source exercises source deduplication.
+        self.store.add_finding(self.case, title="Second observation", source='" onmouseover="alert(1)',
+                               source_url='https://example.com/?q="><script>alert(1)</script>',
+                               observed_at="2026-01-02T12:00:00+00:00", validation="corroborated")
+        report = export_html(self.store.snapshot(self.case), "es").decode("utf-8")
+        for heading in ("Resumen", "Hallazgos (2)", "Entidades y vínculos", "Línea temporal",
+                        "Fuentes y procedencia (1)", "Notas", "Evidencia", "Generado"):
+            self.assertIn(heading, report)
+        self.assertIn("2 hallazgo(s)", report)
+        self.assertIn("@media print", report)
+        self.assertIn("@page", report)
+        self.assertNotIn("<script", report)
+        parser = DocumentParser()
+        parser.feed(report)
+        self.assertTrue(all(name != "src" for _, attrs in parser.elements for name, _ in attrs))
+        # Timeline is chronological in the report: event before later observation.
+        timeline_section = report.split("Línea temporal", 1)[1]
+        self.assertLess(timeline_section.index("2026-01-01T10:00:00+00:00"),
+                        timeline_section.index("2026-01-02T12:00:00+00:00"))
+        english = export_html(self.store.snapshot(self.case), "en").decode("utf-8")
+        for heading in ("Summary", "Findings (2)", "Entities and links", "Timeline",
+                        "Sources and provenance (1)", "Notes", "Evidence", "Generated"):
+            self.assertIn(heading, english)
+        self.assertIn('lang="en"', english)
+
+    def test_report_marks_unverified_and_disputed_but_not_corroborated(self):
+        snapshot = self.store.snapshot(self.case)
+        report = export_html(snapshot, "en").decode("utf-8")
+        self.assertIn("Caution: 1 of 1 findings are unverified", report)
+        self.assertIn('class="badge badge-unverified"', report)
+        self.assertIn("⚠ Unverified", report)
+        self.assertIn("finding-unverified", report)
+        # The timeline entry for the unverified finding is marked too.
+        self.assertIn("⚠ Unverified", report.split("Timeline", 1)[1])
+
+        snapshot["findings"][0]["validation"] = "disputed"
+        report = export_html(snapshot, "en").decode("utf-8")
+        self.assertIn("1 are disputed", report)
+        self.assertIn("⚠ Disputed", report)
+
+        snapshot["findings"][0]["validation"] = "corroborated"
+        report = export_html(snapshot, "en").decode("utf-8")
+        self.assertNotIn("Caution:", report)
+        self.assertIn("✓ Analyst corroborated", report)
+        self.assertNotIn("⚠", report)
+
+        # An unknown validation state must never look verified.
+        snapshot["findings"][0]["validation"] = "something-else"
+        report = export_html(snapshot, "en").decode("utf-8")
+        self.assertIn("⚠ Unverified", report)
+
+    def test_report_for_empty_case(self):
+        empty = self.store.create_case("Empty case")
+        report = export_html(self.store.snapshot(empty), "en").decode("utf-8")
+        for text in ("Empty case", "Summary", "Findings (0)", "This case has no findings.",
+                     "This case has no entities.", "No timeline entries.", "No sources recorded.",
+                     "This case has no notes."):
+            self.assertIn(text, report)
+        self.assertNotIn("Caution:", report)
+        spanish = export_html(self.store.snapshot(empty), "es").decode("utf-8")
+        self.assertIn("Este expediente no tiene hallazgos.", spanish)
+        self.assertIn("Sin fuentes registradas.", spanish)
+
+    def test_report_escapes_links_labels_and_sources(self):
+        first = self.store.add_entity(self.case, "domain", "example.test", '<script>alert("label")</script>')
+        second = self.store.add_entity(self.case, "domain", "example.org")
+        self.store.add_link(self.case, first, second, '<img src=x onerror=alert(1)>')
+        report = export_html(self.store.snapshot(self.case)).decode("utf-8")
+        self.assertNotIn("<script>", report)
+        self.assertNotIn("<img", report)
+        self.assertIn("&lt;script&gt;", report)
+        parser = DocumentParser()
+        parser.feed(report)
+        self.assertTrue(all(not key.startswith("on") for _, attrs in parser.elements for key, _ in attrs))
+
     def test_timeline_separates_event_observation_and_note(self):
         events = timeline(self.store.snapshot(self.case))
-        self.assertEqual({row["type"] for row in events}, {"event_at", "observed_at", "note"})
+        # Unified timeline: the entity added in setUp appears too.
+        self.assertEqual({row["type"] for row in events},
+                         {"event_at", "observed_at", "note", "entity"})
         self.assertEqual(len(timeline(self.store.snapshot(self.case), "finding")), 2)
 
 
