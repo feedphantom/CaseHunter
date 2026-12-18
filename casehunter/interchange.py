@@ -11,6 +11,8 @@ from datetime import datetime
 
 from hunter_common import make_bundle, safe_web_url, utc_now
 
+from .tlp import bundle_metadata, normalize_tlp, tlp_colors, tlp_guidance
+
 MAX_UPLOAD = 10 * 1024 * 1024
 
 
@@ -54,7 +56,7 @@ def mapped_bundle(rows: list[dict], mapping: dict[str, str], producer: str) -> d
     findings = []
     now = utc_now()
     for row in rows:
-        def val(key, default=""):
+        def val(key, default="", row=row):  # bind loop row (B023)
             column = mapping.get(key)
             result = row.get(column, default) if column else default
             if result is None:
@@ -75,10 +77,11 @@ def mapped_bundle(rows: list[dict], mapping: dict[str, str], producer: str) -> d
     return make_bundle(producer.strip(), findings)
 
 
-def export_bundle(snapshot: dict) -> bytes:
+def export_bundle(snapshot: dict, tlp: str | None = None) -> bytes:
     findings = [{key: row[key] for key in ("id", "title", "summary", "source", "source_url", "observed_at", "event_at", "entity_values", "severity", "kind", "evidence", "confidence", "validation", "producer", "external_id", "imported_at")} for row in snapshot["findings"]]
     entities = [{key: row[key] for key in ("type", "value", "label")} for row in snapshot["entities"]]
     result = make_bundle("CaseHunter", findings, entities)
+    result.update(bundle_metadata(normalize_tlp(tlp)))
     result["case"] = snapshot["case"]
     result["notes"] = snapshot["notes"]
     result["entity_links"] = snapshot["links"]
@@ -181,7 +184,7 @@ def timeline(snapshot: dict, search: str = "") -> list[dict]:
     return sorted(items, key=sort_key, reverse=True)
 
 
-def export_html(snapshot: dict, language: str = "es") -> bytes:
+def export_html(snapshot: dict, language: str = "es", tlp: str | None = None) -> bytes:
     """Build a standalone, printable HTML case report.
 
     Every case-provided value is escaped, only validated HTTP(S) URLs become
@@ -262,6 +265,10 @@ def export_html(snapshot: dict, language: str = "es") -> bytes:
         f'<p class="muted">{esc(tr("Generado", "Generated"))}: {esc(utc_now())} · '
         f'{esc(tr("Informe local y autónomo; no carga recursos externos.", "Standalone local report; it loads no external resources."))}</p></header>',
     ]
+    level = normalize_tlp(tlp)
+    bg, fg = tlp_colors(level)
+    content.insert(0, f'<p class="tlp" style="background:{bg};color:{fg}">{esc(level)}</p>')
+    content.append(f'<p class="muted">{esc(level)} · {esc(tlp_guidance(level, language))}</p>')
     if counts["unverified"] or counts["disputed"]:
         warning = tr(
             f'Atención: {counts["unverified"]} de {len(findings)} hallazgos están sin verificar'
@@ -447,6 +454,7 @@ def export_html(snapshot: dict, language: str = "es") -> bytes:
     style = (
         "body{font:16px/1.6 system-ui,sans-serif;max-width:1000px;margin:40px auto;padding:0 24px;color:#192838}"
         "h1,h2,h3,h4{line-height:1.25}h2{border-bottom:2px solid #ccd5de;padding-bottom:6px;margin-top:36px}"
+        ".tlp{font-weight:800;text-align:center;border:1.5px solid #000;padding:6px;margin:0 0 18px;letter-spacing:.06em}"
         ".eyebrow{font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:#526071}"
         "article{border:1px solid #ccd5de;border-left:6px solid #8a97a5;border-radius:8px;margin:20px 0;padding:20px}"
         "article.finding-unverified{border-left-color:#b7791f;background:#fffaf0}"
@@ -473,7 +481,11 @@ def export_html(snapshot: dict, language: str = "es") -> bytes:
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         '<meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; '
         'style-src &#39;unsafe-inline&#39;; base-uri &#39;none&#39;; form-action &#39;none&#39;">'
-        '<title>' + esc(case.get("title")) + ' · CaseHunter</title><style>' + style + '</style></head><body>'
-        + "".join(content) + '</body></html>'
+        '<meta name="classification" content="' + esc(level) + '">'
+        '<title>' + esc(case.get("title")) + ' · CaseHunter · ' + esc(level)
+        + '</title><style>' + style + '</style></head><body>'
+        + "".join(content)
+        + f'<p class="tlp" style="background:{bg};color:{fg}">{esc(level)}</p>'
+        + '</body></html>'
     )
     return document.encode("utf-8")

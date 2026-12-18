@@ -29,7 +29,13 @@ class InterfaceTests(unittest.TestCase):
         self.assertEqual(self.app.metric[3].value, "2")
         self.assertEqual(len(self.app.tabs), 9)
         self.assertEqual(self.app.metric[4].value, "1")
+        downloads = [button.label for button in self.app.download_button]
+        self.assertIn("Descargar capa ATT&CK Navigator", downloads)
+        self.assertIn("Descargar evento MISP", downloads)
         self.app.selectbox(key="ui_language").select("en").run(timeout=30)
+        downloads = [button.label for button in self.app.download_button]
+        self.assertIn("Download ATT&CK Navigator layer", downloads)
+        self.assertIn("Download MISP event", downloads)
         self.assert_clean()
         self.assertEqual(self.app.tabs[1].label, "Findings")
         self.assertEqual(self.app.tabs[2].label, "Evidence")
