@@ -10,7 +10,6 @@ been published yet.
 
 ### Added
 
-- Suite visual polish: common dark theme, header/footer with version and suite link, and a per-tool SVG icon/favicon (shared crosshair system). README corrected to seven tools with release links; `run.sh` added for macOS/Linux.
 - ATT&CK Navigator layer and MISP event exports from the Export tab,
   alongside STIX 2.1. The Navigator layer (format 4.5) contains only
   technique IDs recorded as technique entities or mentioned in finding
