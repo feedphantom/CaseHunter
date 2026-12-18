@@ -6,7 +6,15 @@ import unittest
 from html.parser import HTMLParser
 from pathlib import Path
 
-from casehunter.interchange import csv_safe, export_bundle, export_csv, export_html, mapped_bundle, read_legacy, timeline
+from casehunter.interchange import (
+    csv_safe,
+    export_bundle,
+    export_csv,
+    export_html,
+    mapped_bundle,
+    read_legacy,
+    timeline,
+)
 from casehunter.storage import Store
 from hunter_common import load_bundle
 
@@ -179,7 +187,9 @@ class InterchangeTests(unittest.TestCase):
 
     def test_timeline_separates_event_observation_and_note(self):
         events = timeline(self.store.snapshot(self.case))
-        self.assertEqual({row["type"] for row in events}, {"event_at", "observed_at", "note"})
+        # Unified timeline: the entity added in setUp appears too.
+        self.assertEqual({row["type"] for row in events},
+                         {"event_at", "observed_at", "note", "entity"})
         self.assertEqual(len(timeline(self.store.snapshot(self.case), "finding")), 2)
 
 

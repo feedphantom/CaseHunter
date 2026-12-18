@@ -11,6 +11,8 @@ from datetime import datetime
 
 from hunter_common import make_bundle, safe_web_url, utc_now
 
+from .tlp import bundle_metadata, normalize_tlp, tlp_colors, tlp_guidance
+
 MAX_UPLOAD = 10 * 1024 * 1024
 
 
@@ -54,7 +56,7 @@ def mapped_bundle(rows: list[dict], mapping: dict[str, str], producer: str) -> d
     findings = []
     now = utc_now()
     for row in rows:
-        def val(key, default=""):
+        def val(key, default="", row=row):  # bind loop row (B023)
             column = mapping.get(key)
             result = row.get(column, default) if column else default
             if result is None:
@@ -75,16 +77,18 @@ def mapped_bundle(rows: list[dict], mapping: dict[str, str], producer: str) -> d
     return make_bundle(producer.strip(), findings)
 
 
-def export_bundle(snapshot: dict) -> bytes:
+def export_bundle(snapshot: dict, tlp: str | None = None) -> bytes:
     findings = [{key: row[key] for key in ("id", "title", "summary", "source", "source_url", "observed_at", "event_at", "entity_values", "severity", "kind", "evidence", "confidence", "validation", "producer", "external_id", "imported_at")} for row in snapshot["findings"]]
     entities = [{key: row[key] for key in ("type", "value", "label")} for row in snapshot["entities"]]
     result = make_bundle("CaseHunter", findings, entities)
+    result.update(bundle_metadata(normalize_tlp(tlp)))
     result["case"] = snapshot["case"]
     result["notes"] = snapshot["notes"]
     result["entity_links"] = snapshot["links"]
     # Attachment metadata and custody log only: file contents and local
     # storage paths are never embedded in a bundle, and importing a bundle
     # does not recreate attachments.
+    result["tasks"] = snapshot.get("tasks") or []
     result["attachments"] = [
         {key: value for key, value in row.items() if key != "stored_name"}
         for row in snapshot.get("attachments") or []]
@@ -110,19 +114,77 @@ def export_csv(snapshot: dict) -> bytes:
 
 
 def timeline(snapshot: dict, search: str = "") -> list[dict]:
+    """Unified case timeline: findings, entities, notes, evidence, tasks.
+
+    ``event_at`` (when it happened) and ``observed_at`` (when it was seen)
+    stay separate entries; entities/attachments use their local creation
+    time, custody events their log time, and tasks their creation, due
+    date and completion. Older snapshots without the newer sections still
+    work. Dates are shown as recorded; a task due date is a calendar date,
+    not a timestamp.
+    """
     items = []
-    for row in snapshot["findings"]:
+    for row in snapshot.get("findings") or []:
         for field in ("event_at", "observed_at"):
-            if row[field]:
-                items.append({"date": row[field], "type": field, "title": row["title"], "detail": row["summary"], "source": row["producer"], "id": row["id"]})
-    for row in snapshot["notes"]:
-        items.append({"date": row["created_at"], "type": "note", "title": row["body"], "detail": "", "source": "CaseHunter", "id": row["id"]})
+            if row.get(field):
+                items.append({"date": row[field], "type": field, "title": row["title"], "detail": row.get("summary", ""), "source": row.get("producer", ""), "id": row.get("id", "")})
+    for row in snapshot.get("entities") or []:
+        if row.get("created_at"):
+            items.append({"date": row["created_at"], "type": "entity",
+                          "title": f"{row.get('type', '')}: {row.get('value', '')}",
+                          "detail": row.get("label", ""), "source": "CaseHunter",
+                          "id": row.get("id", "")})
+    for row in snapshot.get("notes") or []:
+        items.append({"date": row["created_at"], "type": "note", "title": row["body"], "detail": "", "source": "CaseHunter", "id": row.get("id", "")})
+    for row in snapshot.get("attachments") or []:
+        if row.get("created_at"):
+            items.append({"date": row["created_at"], "type": "attachment",
+                          "title": row.get("filename", ""),
+                          "detail": row.get("description", ""),
+                          "source": row.get("source", "") or "CaseHunter",
+                          "id": row.get("id", "")})
+        for event in row.get("custody_events") or []:
+            if event.get("created_at"):
+                items.append({"date": event["created_at"], "type": "custody",
+                              "title": f"{row.get('filename', '')} · {event.get('event_type', '')}",
+                              "detail": event.get("note", ""),
+                              "source": event.get("actor", "") or "CaseHunter",
+                              "id": event.get("id", row.get("id", ""))})
+    for row in snapshot.get("tasks") or []:
+        detail = " · ".join(part for part in (
+            row.get("status", ""), row.get("assignee", ""),
+            f"due {row['due_date']}" if row.get("due_date") else "") if part)
+        if row.get("created_at"):
+            items.append({"date": row["created_at"], "type": "task",
+                          "title": row.get("title", ""), "detail": detail,
+                          "source": row.get("assignee", "") or "CaseHunter",
+                          "id": row.get("id", "")})
+        if row.get("due_date") and row.get("status") != "done":
+            items.append({"date": row["due_date"], "type": "task_due",
+                          "title": row.get("title", ""), "detail": detail,
+                          "source": row.get("assignee", "") or "CaseHunter",
+                          "id": row.get("id", "")})
+        if row.get("completed_at"):
+            items.append({"date": row["completed_at"], "type": "task_done",
+                          "title": row.get("title", ""), "detail": detail,
+                          "source": row.get("assignee", "") or "CaseHunter",
+                          "id": row.get("id", "")})
     needle = search.strip().casefold()
     items = [row for row in items if not needle or needle in " ".join(str(v) for v in row.values()).casefold()]
-    return sorted(items, key=lambda row: datetime.fromisoformat(row["date"].replace("Z", "+00:00")), reverse=True)
+
+    def sort_key(row):
+        text = str(row["date"]).replace("Z", "+00:00")
+        if len(text) == 10:  # task due calendar date
+            text += "T00:00:00+00:00"
+        try:
+            return datetime.fromisoformat(text)
+        except ValueError:
+            return datetime.min.replace(tzinfo=None).astimezone()
+
+    return sorted(items, key=sort_key, reverse=True)
 
 
-def export_html(snapshot: dict, language: str = "es") -> bytes:
+def export_html(snapshot: dict, language: str = "es", tlp: str | None = None) -> bytes:
     """Build a standalone, printable HTML case report.
 
     Every case-provided value is escaped, only validated HTTP(S) URLs become
@@ -163,6 +225,11 @@ def export_html(snapshot: dict, language: str = "es") -> bytes:
         "added": ("Añadido al expediente", "Added to case"), "verified": ("Verificado (SHA-256 coincide)", "Verified (SHA-256 matches)"),
         "verification_failed": ("Verificación fallida", "Verification failed"), "accessed": ("Acceso registrado", "Access recorded"),
         "exported": ("Exportado / descargado", "Exported / downloaded"), "transferred": ("Transferido", "Transferred"),
+        "entity": ("Entidad añadida", "Entity added"), "attachment": ("Adjunto de evidencia", "Evidence attachment"),
+        "custody": ("Evento de custodia", "Custody event"), "task": ("Tarea creada", "Task created"),
+        "task_due": ("Tarea vence", "Task due"), "task_done": ("Tarea completada", "Task completed"),
+        "todo": ("Pendiente", "To do"), "doing": ("En curso", "Doing"),
+        "blocked": ("Bloqueada", "Blocked"), "done": ("Hecha", "Done"),
     }
 
     def label(value):
@@ -188,6 +255,7 @@ def export_html(snapshot: dict, language: str = "es") -> bytes:
     links = snapshot.get("links") or []
     notes = snapshot.get("notes") or []
     attachments = snapshot.get("attachments") or []
+    tasks = snapshot.get("tasks") or []
     counts = {state: sum(1 for row in findings if validation_of(row) == state)
               for state in ("unverified", "corroborated", "disputed")}
 
@@ -197,6 +265,10 @@ def export_html(snapshot: dict, language: str = "es") -> bytes:
         f'<p class="muted">{esc(tr("Generado", "Generated"))}: {esc(utc_now())} · '
         f'{esc(tr("Informe local y autónomo; no carga recursos externos.", "Standalone local report; it loads no external resources."))}</p></header>',
     ]
+    level = normalize_tlp(tlp)
+    bg, fg = tlp_colors(level)
+    content.insert(0, f'<p class="tlp" style="background:{bg};color:{fg}">{esc(level)}</p>')
+    content.append(f'<p class="muted">{esc(level)} · {esc(tlp_guidance(level, language))}</p>')
     if counts["unverified"] or counts["disputed"]:
         warning = tr(
             f'Atención: {counts["unverified"]} de {len(findings)} hallazgos están sin verificar'
@@ -288,13 +360,13 @@ def export_html(snapshot: dict, language: str = "es") -> bytes:
     content.append(f'<p class="muted">{esc(tr("Un vínculo no demuestra causalidad ni atribución.", "A link does not prove causation or attribution."))}</p></section>')
 
     # --- Timeline (chronological in the report) --------------------------
-    entries = list(reversed(timeline({**snapshot, "findings": findings, "notes": notes}))) if findings or notes else []
+    entries = list(reversed(timeline(snapshot)))
     by_id = {row.get("id"): row for row in findings}
     content.append(f'<section><h2>{esc(tr("Línea temporal", "Timeline"))} ({len(entries)})</h2>')
     if entries:
         content.append('<ul class="timeline">')
         for row in entries:
-            finding = by_id.get(row["id"]) if row["type"] != "note" else None
+            finding = by_id.get(row["id"]) if row["type"] in ("event_at", "observed_at") else None
             mark = f' {badge(finding)}' if finding and validation_of(finding) != "corroborated" else ""
             detail = f'<div class="text">{esc(row["detail"])}</div>' if row.get("detail") else ""
             content.append(f'<li>{esc(row["date"])} · {esc(label(row["type"]))} · '
@@ -357,6 +429,19 @@ def export_html(snapshot: dict, language: str = "es") -> bytes:
         content.append('</article>')
     content.append(f'<p class="muted">{esc(tr("Este informe incluye los metadatos, el SHA-256 y el registro de custodia de cada adjunto, pero no el contenido de los ficheros. El hash permite comprobar que un fichero no ha cambiado desde que se añadió si el registro no ha sido alterado; no demuestra el origen ni la autenticidad del contenido, y el actor de cada evento es texto declarado por el analista, sin cuentas ni firmas.", "This report includes the metadata of each attachment, SHA-256 and custody log, but not the file contents. The hash lets you check that a file has not changed since it was added if the log itself is unaltered; it does not prove the origin or authenticity of the content, and the actor of each event is analyst-declared text, with no accounts or signatures."))}</p></section>')
 
+    # --- Tasks -------------------------------------------------------------
+    content.append(f'<section><h2>{esc(tr("Tareas", "Tasks"))} ({len(tasks)})</h2>')
+    if tasks:
+        content.append('<ul>' + "".join(
+            f'<li><strong>{esc(row.get("title"))}</strong> · {esc(label(row.get("status")))}'
+            + (f' · {esc(tr("Responsable", "Assignee"))}: {esc(row["assignee"])}' if row.get("assignee") else "")
+            + (f' · {esc(tr("Vence", "Due"))}: {esc(row["due_date"])}' if row.get("due_date") else "")
+            + (f' · {esc(tr("Completada", "Completed"))}: {esc(row["completed_at"])}' if row.get("completed_at") else "")
+            + '</li>' for row in tasks) + '</ul>')
+    else:
+        content.append(f'<p class="muted">{esc(tr("Este expediente no tiene tareas.", "This case has no tasks."))}</p>')
+    content.append(f'<p class="muted">{esc(tr("El responsable es texto declarado por el analista: no hay cuentas ni notificaciones.", "The assignee is analyst-declared text: there are no accounts or notifications."))}</p></section>')
+
     # --- Notes -------------------------------------------------------------
     content.append(f'<section><h2>{esc(tr("Notas", "Notes"))} ({len(notes)})</h2>')
     if notes:
@@ -369,6 +454,7 @@ def export_html(snapshot: dict, language: str = "es") -> bytes:
     style = (
         "body{font:16px/1.6 system-ui,sans-serif;max-width:1000px;margin:40px auto;padding:0 24px;color:#192838}"
         "h1,h2,h3,h4{line-height:1.25}h2{border-bottom:2px solid #ccd5de;padding-bottom:6px;margin-top:36px}"
+        ".tlp{font-weight:800;text-align:center;border:1.5px solid #000;padding:6px;margin:0 0 18px;letter-spacing:.06em}"
         ".eyebrow{font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:#526071}"
         "article{border:1px solid #ccd5de;border-left:6px solid #8a97a5;border-radius:8px;margin:20px 0;padding:20px}"
         "article.finding-unverified{border-left-color:#b7791f;background:#fffaf0}"
@@ -395,7 +481,11 @@ def export_html(snapshot: dict, language: str = "es") -> bytes:
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         '<meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; '
         'style-src &#39;unsafe-inline&#39;; base-uri &#39;none&#39;; form-action &#39;none&#39;">'
-        '<title>' + esc(case.get("title")) + ' · CaseHunter</title><style>' + style + '</style></head><body>'
-        + "".join(content) + '</body></html>'
+        '<meta name="classification" content="' + esc(level) + '">'
+        '<title>' + esc(case.get("title")) + ' · CaseHunter · ' + esc(level)
+        + '</title><style>' + style + '</style></head><body>'
+        + "".join(content)
+        + f'<p class="tlp" style="background:{bg};color:{fg}">{esc(level)}</p>'
+        + '</body></html>'
     )
     return document.encode("utf-8")

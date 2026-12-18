@@ -102,7 +102,8 @@ class StixExportTests(unittest.TestCase):
         self.assertEqual(report["published"], "2026-01-20T12:00:00.000Z")
         self.assertIn("contains-unverified-findings", grouping["labels"])
         content_ids = set(ids) - {grouping["id"], report["id"],
-                                  self.by_type["identity"][0]["id"]}
+                                  self.by_type["identity"][0]["id"],
+                                  self.by_type["marking-definition"][0]["id"]}
         self.assertEqual(set(grouping["object_refs"]), content_ids)
         self.assertEqual(set(report["object_refs"]), content_ids)
 
@@ -180,7 +181,8 @@ class StixExportTests(unittest.TestCase):
         bundle = json.loads(export_stix(self.store.snapshot(empty),
                                         exported_at=EXPORTED_AT))
         by_type = objects_by_type(bundle)
-        self.assertEqual(set(by_type), {"identity", "grouping", "report"})
+        self.assertEqual(set(by_type), {"identity", "grouping", "report",
+                                       "marking-definition"})
         identity_id = by_type["identity"][0]["id"]
         self.assertEqual(by_type["grouping"][0]["object_refs"], [identity_id])
         self.assertEqual(by_type["report"][0]["object_refs"], [identity_id])

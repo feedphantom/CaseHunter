@@ -20,6 +20,7 @@ SEVERITIES = ("info", "low", "medium", "high", "critical")
 ENTITY_TYPES = ("domain", "ip", "organization", "actor", "threat-actor", "malware", "email", "username", "url", "hash", "hash_md5", "hash_sha1", "hash_sha256", "registry_key", "mutex", "keyword", "cve", "product", "technique", "other")
 CONFIDENCES = ("unknown", "low", "medium", "high")
 VALIDATIONS = ("unverified", "corroborated", "disputed")
+TASK_STATUSES = ("todo", "doing", "blocked", "done")
 MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 # "added", "verified" and "verification_failed" are only written by the
 # application itself; analysts may only record the manual event types.
@@ -67,6 +68,20 @@ def _timestamp(value: str, name: str, required: bool = False) -> str:
                 raise ValueError()
         except ValueError:
             raise ValueError(f"{name}: use an ISO 8601 date with timezone") from None
+    return value
+
+
+def _due_date(value: Any) -> str:
+    """Optional task due date: a plain YYYY-MM-DD calendar date."""
+    from datetime import date
+    value = _text(value or "", "due_date", limit=10)
+    if value:
+        try:
+            parsed = date.fromisoformat(value)
+        except ValueError:
+            raise ValueError("due_date: use YYYY-MM-DD") from None
+        if parsed.isoformat() != value:
+            raise ValueError("due_date: use YYYY-MM-DD")
     return value
 
 
@@ -154,6 +169,16 @@ class Store:
                     attachment_sha256 TEXT NOT NULL, prev_hash TEXT NOT NULL,
                     event_hash TEXT NOT NULL, created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS tasks (
+                    id TEXT PRIMARY KEY, case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+                    title TEXT NOT NULL, assignee TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN ('todo','doing','blocked','done')),
+                    priority TEXT NOT NULL CHECK(priority IN ('low','medium','high','critical')),
+                    due_date TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                    completed_at TEXT NOT NULL DEFAULT ''
+                );
+                CREATE INDEX IF NOT EXISTS task_case ON tasks(case_id);
                 CREATE INDEX IF NOT EXISTS attachment_case ON attachments(case_id);
                 CREATE INDEX IF NOT EXISTS custody_attachment ON custody_events(attachment_id, seq);
             """)
@@ -245,6 +270,74 @@ class Store:
         with self.connection() as conn:
             self._case(conn, case_id)
             return [dict(row) for row in conn.execute("SELECT * FROM notes WHERE case_id=? ORDER BY created_at DESC,id", (case_id,))]
+
+    def add_task(self, case_id: str, title: str, assignee: str = "",
+                 status: str = "todo", priority: str = "medium",
+                 due_date: str = "") -> str:
+        """Add an analyst task to a case. Assignee is declared text only:
+        there are no accounts, notifications or external assignments."""
+        task_id, now = uuid.uuid4().hex, utc_now()
+        title = _text(title, "task title", True, 500)
+        assignee = _text(assignee, "assignee", limit=200)
+        status = _choice(status, TASK_STATUSES, "task status")
+        priority = _choice(priority, PRIORITIES, "task priority")
+        due_date = _due_date(due_date)
+        completed = now if status == "done" else ""
+        with self.connection() as conn:
+            self._case(conn, case_id)
+            conn.execute("INSERT INTO tasks VALUES(?,?,?,?,?,?,?,?,?,?)",
+                         (task_id, case_id, title, assignee, status, priority,
+                          due_date, now, now, completed))
+        return task_id
+
+    def list_tasks(self, case_id: str, status: str = "") -> list[dict]:
+        if status:
+            _choice(status, TASK_STATUSES, "task status")
+        query = "SELECT * FROM tasks WHERE case_id=?"
+        params: list = [case_id]
+        if status:
+            query += " AND status=?"
+            params.append(status)
+        # Open work first (earliest due date first), then completed.
+        query += (" ORDER BY CASE status WHEN 'done' THEN 1 ELSE 0 END,"
+                  " CASE due_date WHEN '' THEN 1 ELSE 0 END, due_date,"
+                  " created_at, id")
+        with self.connection() as conn:
+            self._case(conn, case_id)
+            return [dict(row) for row in conn.execute(query, params)]
+
+    def update_task(self, case_id: str, task_id: str, *, title: str,
+                    assignee: str = "", status: str = "todo",
+                    priority: str = "medium", due_date: str = "") -> None:
+        title = _text(title, "task title", True, 500)
+        assignee = _text(assignee, "assignee", limit=200)
+        status = _choice(status, TASK_STATUSES, "task status")
+        priority = _choice(priority, PRIORITIES, "task priority")
+        due_date = _due_date(due_date)
+        now = utc_now()
+        with self.connection() as conn:
+            self._case(conn, case_id)
+            row = conn.execute(
+                "SELECT completed_at FROM tasks WHERE id=? AND case_id=?",
+                (task_id, case_id)).fetchone()
+            if row is None:
+                raise ValueError("Task not found in this case")
+            completed = (row["completed_at"] or now) if status == "done" else ""
+            conn.execute(
+                "UPDATE tasks SET title=?, assignee=?, status=?, priority=?,"
+                " due_date=?, updated_at=?, completed_at=?"
+                " WHERE id=? AND case_id=?",
+                (title, assignee, status, priority, due_date, now, completed,
+                 task_id, case_id))
+
+    def delete_task(self, case_id: str, task_id: str) -> None:
+        with self.connection() as conn:
+            self._case(conn, case_id)
+            cursor = conn.execute(
+                "DELETE FROM tasks WHERE id=? AND case_id=?",
+                (task_id, case_id))
+            if cursor.rowcount != 1:
+                raise ValueError("Task not found in this case")
 
     def add_entity(self, case_id: str, type: str, value: str, label: str = "") -> str:
         with self.connection() as conn:
@@ -570,7 +663,7 @@ class Store:
     def snapshot(self, case_id: str) -> dict:
         attachments = [{**row, "custody_events": self.list_custody_events(case_id, row["id"])}
                        for row in self.list_attachments(case_id)]
-        return {"case": self.get_case(case_id), "findings": self.list_findings(case_id), "entities": self.list_entities(case_id), "links": self.list_links(case_id), "notes": self.list_notes(case_id), "attachments": attachments}
+        return {"case": self.get_case(case_id), "findings": self.list_findings(case_id), "entities": self.list_entities(case_id), "links": self.list_links(case_id), "notes": self.list_notes(case_id), "attachments": attachments, "tasks": self.list_tasks(case_id)}
 
     def create_demo(self) -> str:
         case_id = self.create_case("DEMO · Synthetic investigation", "Synthetic training data. No attribution or external lookup has been performed.", "low", ["demo", "synthetic"])
@@ -585,4 +678,10 @@ class Store:
             source="CaseHunter synthetic demo", collected_by="demo", finding_id=finding_id,
             content_type="text/plain")
         self.add_note(case_id, "DEMO: This case contains synthetic data only. Review confidence and validation separately from severity.")
+        self.add_task(case_id, "DEMO: review the synthetic finding",
+                      assignee="demo analyst", status="todo",
+                      priority="low")
+        self.add_task(case_id, "DEMO: verify the synthetic attachment hash",
+                      assignee="demo analyst", status="done",
+                      priority="low")
         return case_id
