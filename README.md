@@ -154,8 +154,7 @@ re-exporting an unchanged case stable. Limits, deliberately:
   organisation, distribution and tags in MISP, and enable IDS use or
   publish only after that review. `threat_level_id` is left undefined
   (case priority is not a threat level); `analysis` follows the case
-  status. No TLP tag is applied, exactly as the STIX export applies no
-  marking.
+  status. No TLP tag is applied to the MISP event.
 - **No invented attribution or direction.** Threat-actor and malware
   source labels, organizations, actors, usernames and products are plain
   text attributes, never MISP's `Attribution` category, and ATT&CK
@@ -172,8 +171,38 @@ re-exporting an unchanged case stable. Limits, deliberately:
   contents, the chain-of-custody log (only its event count), case notes,
   local storage paths and internal database ids are not embedded, and
   local-path-looking text and credential-looking values are redacted
-  exactly as in the STIX export. It is a one-way export: CaseHunter does
-  not import MISP events or Navigator layers.
+  exactly as in the STIX export. Navigator layers are export-only: CaseHunter does
+  not import them. STIX 2.1 and MISP import is separate (next section).
+
+## STIX 2.1 and MISP import
+
+**Import → STIX 2.1 / MISP** reads a third-party STIX 2.1 bundle or MISP
+event export (standard `{"Event": {...}}` shape, including MISP objects and
+galaxy clusters) locally — maximum 10 MiB and 5,000 objects/attributes —
+previews the normalised findings/entities, and imports them into the active
+case only after confirmation, through the same transactional,
+deduplicating bundle path as suite imports (producer `stix-2.1-import` /
+`misp-import` + original object id, so re-importing a file adds nothing).
+
+Trust is not imported: **everything enters unverified with unassessed
+confidence**, whatever the file claims. STIX `confidence`/labels and MISP
+`to_ids`, distribution, published state and threat level are recorded as
+source-declared provenance in each finding's evidence and never adopted;
+severity starts at `info`. Threat-actor/malware names stay source labels,
+and STIX relationships become unverified findings — they are not recreated
+as analyst links and prove neither causation nor attribution.
+
+Defensive limits: local filesystem paths, credential-looking values,
+bearer tokens and private-key blocks are redacted from imported text; URLs
+with embedded credentials are dropped and no URL is ever downloaded;
+unknown/custom properties are not copied (only their names are listed);
+revoked STIX objects and deleted MISP attributes are skipped; MISP
+attachment payloads (`data`) are never imported or decoded — only a
+declared hash is kept. The preview reports redactions and skipped items.
+The importer also recognises the `Other`/`text` attribute shapes a
+CaseHunter MISP export produces (for example
+`MITRE ATT&CK technique T1059.001`), so an exported event can round-trip
+back into a case — as unverified data, like everything else.
 
 ## Inter-app exchange
 
@@ -284,7 +313,7 @@ Tests use temporary directories and synthetic files, and cover: evidence attachm
 
 ## Structure
 
-`app.py` contains the interface. `casehunter/storage.py` handles SQLite, validation, evidence attachments, and the custody log. `casehunter/interchange.py` implements mapping, timelines, and exports; `casehunter/stix_export.py` builds the STIX 2.1 bundle and `casehunter/navigator_misp_export.py` builds the ATT&CK Navigator layer and MISP event. `hunter_common.py` is the self-contained copy of the suite’s shared contract and interface. No sibling repositories are modified.
+`app.py` contains the interface. `casehunter/storage.py` handles SQLite, validation, evidence attachments, and the custody log. `casehunter/interchange.py` implements mapping, timelines, and exports; `casehunter/stix_export.py` builds the STIX 2.1 bundle and `casehunter/navigator_misp_export.py` builds the ATT&CK Navigator layer and MISP event, and `casehunter/cti_import.py` parses STIX 2.1/MISP imports into unverified bundles. `hunter_common.py` is the self-contained copy of the suite’s shared contract and interface. No sibling repositories are modified.
 
 ## Quality checks / Comprobaciones de calidad
 
@@ -305,6 +334,14 @@ contrato del bundle (`tests/test_bundle_contract.py`, sintéticos y sin
 red) comprueban que la salida `hunter.bundle/v1` de esta herramienta la
 aceptan CaseHunter/HunterSuite. Detalle y workflow exacto pendiente de
 aplicar por la web de GitHub: [docs/quality.md](docs/quality.md).
+
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, ground rules (local-first,
+no automatic attribution, synthetic data only, ES/EN strings) and the PR
+checklist. Security reports follow [SECURITY.md](SECURITY.md): private
+first, synthetic reproducers only.
 
 ## License
 

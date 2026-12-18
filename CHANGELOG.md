@@ -45,6 +45,15 @@ been published yet.
   Attribution category. Neither export includes raw evidence, attachment
   contents, custody logs or local paths, and neither makes an automatic
   attribution; see the README for the exact limits.
+- STIX 2.1 and MISP import in the Import tab: third-party bundles/events
+  (10 MiB / 5,000-object caps) preview and import through the deduplicating
+  bundle path, always unverified with unassessed confidence; declared
+  confidence/`to_ids`/distribution kept as provenance only, local paths and
+  credential-looking values redacted, MISP attachment payloads never
+  imported, STIX relationships not recreated as case links. Compatible
+  with the MISP event shape CaseHunter exports.
+- `CONTRIBUTING.md`, `SECURITY.md` (private reporting via GitHub's Security
+  tab, synthetic reproducers only) and issue/PR templates.
 
 ## [1.1.0] - 2026-12-17
 
