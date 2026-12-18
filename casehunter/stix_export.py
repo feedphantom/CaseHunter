@@ -12,8 +12,9 @@ or the HTML report when that detail is needed.
 IDs are deterministic: SCO ids follow the STIX 2.1 UUIDv5 contributing-
 properties algorithm, and SDO/SRO ids are UUIDv5 values derived from the
 stable local ids, so re-exporting an unchanged case yields the same object
-ids. No TLP or other marking definition is applied: review the bundle
-before sharing it, exactly as with the other exports.
+ids. A TLP marking definition (analyst-selected, default TLP:AMBER) is
+applied to every object; it is a sharing instruction, not a technical
+control, so review the bundle before sharing it.
 """
 
 from __future__ import annotations
@@ -22,9 +23,11 @@ import ipaddress
 import json
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from hunter_common import safe_web_url, utc_now
+
+from .tlp import normalize_tlp, stix_marking
 
 _SPEC_VERSION = "2.1"
 # STIX 2.1 deterministic SCO id namespace (spec section on SCO ids).
@@ -74,8 +77,8 @@ def _timestamp(value, fallback: str) -> str:
             except ValueError:
                 continue
             if parsed.tzinfo is None:
-                parsed = parsed.replace(tzinfo=timezone.utc)
-            return parsed.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+                parsed = parsed.replace(tzinfo=UTC)
+            return parsed.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
     return _IDENTITY_CREATED
 
 
@@ -203,7 +206,8 @@ def _sdo(kind: str, object_id: str, created: str, modified: str, identity_id: st
     return result
 
 
-def export_stix(snapshot: dict, exported_at: str | None = None) -> bytes:
+def export_stix(snapshot: dict, exported_at: str | None = None,
+                tlp: str | None = None) -> bytes:
     """Build a STIX 2.1 bundle (JSON bytes) from a ``Store.snapshot`` dict."""
     exported = _timestamp(exported_at or utc_now(), utc_now())
     case = snapshot.get("case") or {}
@@ -538,7 +542,10 @@ def export_stix(snapshot: dict, exported_at: str | None = None) -> bytes:
     add(grouping)
     add(report)
 
-    ordered = [identity, grouping, report]
+    marking = stix_marking(normalize_tlp(tlp), _NAMESPACE, exported)
+    for obj in objects.values():
+        obj["object_marking_refs"] = [marking["id"]]
+    ordered = [marking, identity, grouping, report]
     ordered.extend(obj for object_id, obj in objects.items()
                    if object_id not in {identity_id, grouping["id"], report["id"]})
     bundle = {"type": "bundle",

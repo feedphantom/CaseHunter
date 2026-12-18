@@ -1,7 +1,7 @@
 import json
+import os
 import tempfile
 import unittest
-import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -138,7 +138,7 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_graph_escapes_all_untrusted_content_and_retains_detail(self):
         value = '</script><img src=x onerror=alert(1)>\u2028'
-        entity = self.store.add_entity(self.case, 'other', value, '" quoted')
+        self.store.add_entity(self.case, 'other', value, '" quoted')
         self.store.add_finding(self.case, title=value, entity_values=[value], source='Hostile <source>', confidence='low', evidence={'raw': value})
         snapshot = self.store.snapshot(self.case)
         data = graph_data(snapshot)
