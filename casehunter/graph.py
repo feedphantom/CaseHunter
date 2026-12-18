@@ -1,9 +1,9 @@
 """Escaped, self-contained interactive SVG graph. No scripts or data leave it."""
 from __future__ import annotations
 
+import hashlib
 import html
 import json
-import hashlib
 
 MAX_NODES = 240
 

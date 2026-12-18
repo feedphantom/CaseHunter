@@ -27,7 +27,7 @@ class InterfaceTests(unittest.TestCase):
         self.assert_clean()
         self.assertEqual(self.app.metric[2].value, "1")
         self.assertEqual(self.app.metric[3].value, "2")
-        self.assertEqual(len(self.app.tabs), 8)
+        self.assertEqual(len(self.app.tabs), 9)
         self.assertEqual(self.app.metric[4].value, "1")
         downloads = [button.label for button in self.app.download_button]
         self.assertIn("Descargar capa ATT&CK Navigator", downloads)

@@ -92,7 +92,7 @@ class AttachmentTests(unittest.TestCase):
         events = self.store.list_custody_events(self.case, attachment_id)
         self.assertEqual([e["event_type"] for e in events],
                          ["added", "accessed", "transferred", "exported"])
-        for previous, current in zip(events, events[1:]):
+        for previous, current in zip(events, events[1:], strict=False):
             self.assertEqual(current["prev_hash"], previous["event_hash"])
         self.assertTrue(self.store.verify_custody_chain(self.case, attachment_id)["ok"])
         # Analysts cannot forge application events, omit the actor, or

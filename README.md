@@ -54,11 +54,11 @@ You can also open this folder in VS Code and use the `.venv\Scripts\python.exe` 
 3. In **Findings**, add manual observations with a source, optional URL, JSON evidence, severity, confidence, and verification status. Only HTTP(S) links without credentials are accepted. The analyst determines confidence and corroboration. You can revise that assessment later.
 4. In **Evidence**, attach evidence files (up to 25 MiB each) with a description, declared source, who collected the file and when, and an optional link to a finding. Adding a file records its SHA-256 and opens its chain-of-custody log; see [Evidence attachments and chain of custody](#evidence-attachments-and-chain-of-custody) for exactly what that does and does not prove. **Verify SHA-256 and custody chain** re-hashes the stored file and logs the result; downloading a file logs an export event; you can also record access, transfer (recipient and reason required), and note events. Files are never executed or previewed.
 5. In **Entities**, record domains, IP addresses, organizations, actors, URLs, hashes, keywords, CVEs, products, techniques, and other items. The **interactive graph** lets you select nodes and links; view their source, confidence, and evidence; drag, zoom, and filter. Blue represents unclassified entities or values mentioned in the data; orange represents findings. Dashed lines indicate an exact mention, while solid lines indicate an analyst annotation. Up to 240 nodes are displayed; if that limit is exceeded, the total is shown. **Search entire graph** also searches omitted nodes and includes their direct neighbors; the filter inside the graph only dims visible nodes. All data stays local; the graph does not load remote libraries. Add a rationale for each link. A link does not automatically imply attribution or causality.
-6. Add persistent **Notes** with UTC timestamps. **Timeline** distinguishes `event_at` (when something happened) from `observed_at` (when it was observed); notes use their creation date. Both finding dates may be shown, even if they are the same. Entered dates must use ISO 8601 with a time zone, for example `2026-01-15T10:00:00+00:00`.
+6. Add persistent **Notes** with UTC timestamps. **Timeline** is unified: findings, entities, notes, evidence attachments with their custody events, and tasks in one searchable, type-filterable list. It still distinguishes `event_at` (when something happened) from `observed_at` (when it was observed); everything else uses its local creation time, and a task due date is a calendar date. Both finding dates may be shown, even if they are the same. Entered dates must use ISO 8601 with a time zone, for example `2026-01-15T10:00:00+00:00`. **Tasks** is a per-case checklist with assignee (analyst-declared text — no accounts or notifications), status (to do / doing / blocked / done), priority and optional due date; open tasks sort before completed ones, earliest due first, and creation/due/completion appear on the timeline. Tasks travel in the JSON bundle (`tasks` extension) and the HTML report; importing a bundle does not recreate them, like notes and attachments.
 7. Filter findings by text, severity, and verification status. You can also search the timeline and choose its entry types.
 8. **Export** lets you pick a TLP classification (TLP:CLEAR/GREEN/AMBER/RED, default TLP:AMBER) and download a professional PDF case report (cover, contents, executive summary, findings/entities with verification state, timeline, a static evidence-graph image capped at 60 nodes, recorded ATT&CK techniques, and an evidence annex with attachment SHA-256 hashes, custody log and per-finding provenance; evidence JSON is bounded per finding and attachment contents/local paths are never embedded), a standalone HTML case report (in Spanish or English), a JSON bundle, a findings CSV, and CTI exports for other tools: a STIX 2.1 bundle (see [STIX 2.1 export](#stix-21-export)), an ATT&CK Navigator layer and a MISP event (see [ATT&CK Navigator and MISP export](#attck-navigator-and-misp-export)). The TLP label is printed as a banner and watermark in the PDF, in the HTML banner/metadata, in PDF and bundle metadata, and as a STIX marking definition on every object (TLP:CLEAR maps to the STIX 2.1 `white` value). It is a sharing instruction, not a technical control: exports are not encrypted, and the CSV carries no TLP mark. The report opens with a summary — case metadata plus finding, entity, link, and note counts broken down by validation status — followed by findings with their evidence, entities and links, a chronological timeline, a deduplicated sources and provenance section, and notes. Unverified or disputed findings are flagged with a ⚠ banner in the summary, a badge on the finding, and a marker in the timeline, so they are not mistaken for confirmed facts; corroborated findings carry a distinct badge, and validation remains an analyst assessment, never an automatic attribution. The report and the JSON bundle also include each evidence attachment's metadata, SHA-256, and custody log — never the file contents. The HTML is printable (print CSS with page margins, page-break rules, and link URLs shown on paper); the PDF is generated locally with ReportLab (the one added dependency, `reportlab==4.4.4`, shared with InfoHunter). Empty cases still produce a complete report with explicit empty sections. The CSV prefixes possible formulas with an apostrophe, even when they have leading spaces.
 
-To delete a case, expand the deletion section and enter its exact title. Its findings, evidence attachments (files and custody log), entities, links, and notes are also deleted. Individual attachments cannot be deleted from the interface, so the custody log cannot be quietly shortened; deleting the whole case is the only removal path. This deletion cannot be undone through the interface; export or back up the database first if needed.
+To delete a case, expand the deletion section and enter its exact title. Its findings, evidence attachments (files and custody log), entities, links, notes, and tasks are also deleted. Individual attachments cannot be deleted from the interface, so the custody log cannot be quietly shortened; deleting the whole case is the only removal path. This deletion cannot be undone through the interface; export or back up the database first if needed.
 
 ## STIX 2.1 export
 
@@ -154,8 +154,7 @@ re-exporting an unchanged case stable. Limits, deliberately:
   organisation, distribution and tags in MISP, and enable IDS use or
   publish only after that review. `threat_level_id` is left undefined
   (case priority is not a threat level); `analysis` follows the case
-  status. No TLP tag is applied, exactly as the STIX export applies no
-  marking.
+  status. No TLP tag is applied to the MISP event.
 - **No invented attribution or direction.** Threat-actor and malware
   source labels, organizations, actors, usernames and products are plain
   text attributes, never MISP's `Attribution` category, and ATT&CK
@@ -172,8 +171,38 @@ re-exporting an unchanged case stable. Limits, deliberately:
   contents, the chain-of-custody log (only its event count), case notes,
   local storage paths and internal database ids are not embedded, and
   local-path-looking text and credential-looking values are redacted
-  exactly as in the STIX export. It is a one-way export: CaseHunter does
-  not import MISP events or Navigator layers.
+  exactly as in the STIX export. Navigator layers are export-only: CaseHunter does
+  not import them. STIX 2.1 and MISP import is separate (next section).
+
+## STIX 2.1 and MISP import
+
+**Import → STIX 2.1 / MISP** reads a third-party STIX 2.1 bundle or MISP
+event export (standard `{"Event": {...}}` shape, including MISP objects and
+galaxy clusters) locally — maximum 10 MiB and 5,000 objects/attributes —
+previews the normalised findings/entities, and imports them into the active
+case only after confirmation, through the same transactional,
+deduplicating bundle path as suite imports (producer `stix-2.1-import` /
+`misp-import` + original object id, so re-importing a file adds nothing).
+
+Trust is not imported: **everything enters unverified with unassessed
+confidence**, whatever the file claims. STIX `confidence`/labels and MISP
+`to_ids`, distribution, published state and threat level are recorded as
+source-declared provenance in each finding's evidence and never adopted;
+severity starts at `info`. Threat-actor/malware names stay source labels,
+and STIX relationships become unverified findings — they are not recreated
+as analyst links and prove neither causation nor attribution.
+
+Defensive limits: local filesystem paths, credential-looking values,
+bearer tokens and private-key blocks are redacted from imported text; URLs
+with embedded credentials are dropped and no URL is ever downloaded;
+unknown/custom properties are not copied (only their names are listed);
+revoked STIX objects and deleted MISP attributes are skipped; MISP
+attachment payloads (`data`) are never imported or decoded — only a
+declared hash is kept. The preview reports redactions and skipped items.
+The importer also recognises the `Other`/`text` attribute shapes a
+CaseHunter MISP export produces (for example
+`MITRE ATT&CK technique T1059.001`), so an exported event can round-trip
+back into a case — as unverified data, like everything else.
 
 ## Inter-app exchange
 
@@ -284,7 +313,35 @@ Tests use temporary directories and synthetic files, and cover: evidence attachm
 
 ## Structure
 
-`app.py` contains the interface. `casehunter/storage.py` handles SQLite, validation, evidence attachments, and the custody log. `casehunter/interchange.py` implements mapping, timelines, and exports; `casehunter/stix_export.py` builds the STIX 2.1 bundle and `casehunter/navigator_misp_export.py` builds the ATT&CK Navigator layer and MISP event. `hunter_common.py` is the self-contained copy of the suite’s shared contract and interface. No sibling repositories are modified.
+`app.py` contains the interface. `casehunter/storage.py` handles SQLite, validation, evidence attachments, and the custody log. `casehunter/interchange.py` implements mapping, timelines, and exports; `casehunter/stix_export.py` builds the STIX 2.1 bundle and `casehunter/navigator_misp_export.py` builds the ATT&CK Navigator layer and MISP event, and `casehunter/cti_import.py` parses STIX 2.1/MISP imports into unverified bundles. `hunter_common.py` is the self-contained copy of the suite’s shared contract and interface. No sibling repositories are modified.
+
+## Quality checks / Comprobaciones de calidad
+
+Lint (ruff) and a coverage threshold (79%, a ratchet set
+below the measured baseline) are configured in `pyproject.toml`; the
+bundle contract tests (`tests/test_bundle_contract.py`, synthetic and
+offline) check that this tool's `hunter.bundle/v1` output is accepted by
+CaseHunter/HunterSuite. Dev tools: `python -m pip install -r
+requirements-dev.txt`, then `python -m ruff check .` and
+`python -m coverage run -m unittest discover -s tests &&
+python -m coverage report`. Details, limits (E501/`ruff format` not yet
+enforced) and the exact CI workflow still to apply through the GitHub
+web UI: [docs/quality.md](docs/quality.md).
+
+Lint (ruff) y umbral de cobertura (79%, trinquete por
+debajo de la línea base medida) están en `pyproject.toml`; los tests de
+contrato del bundle (`tests/test_bundle_contract.py`, sintéticos y sin
+red) comprueban que la salida `hunter.bundle/v1` de esta herramienta la
+aceptan CaseHunter/HunterSuite. Detalle y workflow exacto pendiente de
+aplicar por la web de GitHub: [docs/quality.md](docs/quality.md).
+
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, ground rules (local-first,
+no automatic attribution, synthetic data only, ES/EN strings) and the PR
+checklist. Security reports follow [SECURITY.md](SECURITY.md): private
+first, synthetic reproducers only.
 
 ## License
 
