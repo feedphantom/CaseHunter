@@ -6,7 +6,15 @@ import unittest
 from html.parser import HTMLParser
 from pathlib import Path
 
-from casehunter.interchange import csv_safe, export_bundle, export_csv, export_html, mapped_bundle, read_legacy, timeline
+from casehunter.interchange import (
+    csv_safe,
+    export_bundle,
+    export_csv,
+    export_html,
+    mapped_bundle,
+    read_legacy,
+    timeline,
+)
 from casehunter.storage import Store
 from hunter_common import load_bundle
 

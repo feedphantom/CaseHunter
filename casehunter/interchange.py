@@ -56,7 +56,7 @@ def mapped_bundle(rows: list[dict], mapping: dict[str, str], producer: str) -> d
     findings = []
     now = utc_now()
     for row in rows:
-        def val(key, default=""):
+        def val(key, default="", row=row):  # bind loop row (B023)
             column = mapping.get(key)
             result = row.get(column, default) if column else default
             if result is None:
