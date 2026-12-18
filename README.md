@@ -6,7 +6,7 @@
 
 Local management of investigation cases for the Hunter suite. Stores evidence, entities, links, and notes in SQLite, plus evidence file attachments with SHA-256 hashes and a chain-of-custody log; distinguishes observations from conclusions and makes no automatic attributions. Interface available in Spanish and English.
 
-![CaseHunter with the synthetic demo case](assets/casehunter-overview.png)
+![CaseHunter with the synthetic demo case](assets/casehunter-overview.png)![CaseHunter second view](assets/casehunter-second-view.png)
 
 ## Part of the Hunter suite
 
