@@ -4,8 +4,8 @@ import unittest
 from pathlib import Path
 
 from casehunter.cti_import import CtiImportError, parse_cti_import
-from casehunter.storage import Store
 from casehunter.stix_export import export_stix
+from casehunter.storage import Store
 
 STIX_BUNDLE = {
     "type": "bundle",
