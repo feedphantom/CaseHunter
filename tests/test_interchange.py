@@ -187,7 +187,9 @@ class InterchangeTests(unittest.TestCase):
 
     def test_timeline_separates_event_observation_and_note(self):
         events = timeline(self.store.snapshot(self.case))
-        self.assertEqual({row["type"] for row in events}, {"event_at", "observed_at", "note"})
+        # Unified timeline: the entity added in setUp appears too.
+        self.assertEqual({row["type"] for row in events},
+                         {"event_at", "observed_at", "note", "entity"})
         self.assertEqual(len(timeline(self.store.snapshot(self.case), "finding")), 2)
 
 
