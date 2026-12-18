@@ -10,19 +10,18 @@ been published yet.
 
 ### Added
 
-- Professional PDF case report from the Export tab (Spanish/English):
-  cover, contents, executive summary, findings and entities with
-  verification state, timeline, static evidence graph (capped at 60
-  nodes, truncation stated), recorded ATT&CK techniques only, and an
-  evidence annex with attachment SHA-256 hashes, custody log and
-  per-finding provenance. Unverified/disputed items stay marked, no
-  automatic attribution, attachment contents and local paths excluded.
-- TLP classification (CLEAR/GREEN/AMBER/RED, default AMBER) selectable
-  at export: banner/watermark and metadata in the PDF, banner/metadata
-  in the HTML report, metadata in the JSON bundle, and a STIX 2.1
-  marking definition on every object. Sharing instruction only; files
-  are not encrypted and CSV carries no TLP mark. Adds the
-  `reportlab==4.4.4` dependency (same pin as InfoHunter).
+- Suite visual polish: common dark theme, header/footer with version and suite link, and a per-tool SVG icon/favicon (shared crosshair system). README corrected to seven tools with release links; `run.sh` added for macOS/Linux.
+- ATT&CK Navigator layer and MISP event exports from the Export tab,
+  alongside STIX 2.1. The Navigator layer (format 4.5) contains only
+  technique IDs recorded as technique entities or mentioned in finding
+  entity values, scored by analyst confidence with not-corroborated
+  techniques marked; it assumes the `enterprise-attack` domain because
+  cases record no ATT&CK domain, version or tactic. The MISP event is
+  exported unpublished, distribution "your organisation only", with
+  `to_ids: false` on every attribute and source labels kept out of the
+  Attribution category. Neither export includes raw evidence, attachment
+  contents, custody logs or local paths, and neither makes an automatic
+  attribution; see the README for the exact limits.
 
 ## [1.1.0] - 2026-12-17
 
