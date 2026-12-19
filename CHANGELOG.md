@@ -10,6 +10,14 @@ been published yet.
 
 ### Changed
 
+- Documentation cleanup after the `hunter-shared` migration:
+  `RELEASING.md`, `CONTRIBUTING.md`, `README.md`, `docs/` and the pull
+  request template no longer describe the retired
+  `shared_code_manifest.json` / vendored `hunter_common.py` copies;
+  they now document the thin local shims and the `hunter-shared`
+  v0.1.1 pin by full commit SHA. `ui_states.py` is still vendored
+  locally and is documented as such.
+
 - Migration to the shared `hunter-shared` package (v0.1.1, pinned by
   full commit SHA in `requirements.txt`, `requirements-lock.txt` and
   `pyproject.toml`), following the DetectionHunter pilot:
