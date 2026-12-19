@@ -38,7 +38,7 @@ python -m streamlit run app.py --server.address 127.0.0.1
 - Use synthetic cases (`example.test`, TEST-NET IPs) in tests, screenshots and issues.
 
 The suite's shared contract lives in the `hunter-shared` package
-(v0.1.1, pinned by full commit SHA `62ebe1f09471c4fc8911aa2d5ef6e0464d0f6cd8`
+(v0.2.0, pinned by full commit SHA `f3da90318bef125f8499b62f547b0c02551b5ea0`
 in `requirements.txt`, `requirements-lock.txt` and `pyproject.toml`).
 `hunter_common.py` and `hunter_bridge.py` are thin local compatibility
 shims re-exporting from `hunter_shared`; new code should import
@@ -46,8 +46,8 @@ shims re-exporting from `hunter_shared`; new code should import
 `hunter-shared` first. Bumping the pin is a reviewed PR that updates
 both requirements files, `pyproject.toml`,
 `tests/test_hunter_shared_pin.py` and the changelog in the same round,
-or the pin check will fail. `ui_states.py`, by contrast, is still
-vendored locally: keep its copies in sync across the suite.
+or the pin check will fail. `ui_states.py` is likewise a thin
+compatibility shim over `hunter_shared.ui_states`.
 
 ## Pull requests
 
