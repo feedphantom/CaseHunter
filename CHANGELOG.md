@@ -9,6 +9,13 @@ See `RELEASING.md` for how a release is cut; tags and GitHub Releases are publis
 
 ### Changed
 
+- Release automation documented: a monthly workflow prepares the
+  release PR from the `Unreleased` changelog entries (merge to
+  publish; nothing is auto-merged), and a changelog check requires
+  every PR to add its `Unreleased` entry (`no-changelog` label for
+  docs/CI-only changes). `RELEASING.md` and the PR template updated
+  to match; `release.yml` already creates the tag and GitHub
+  Release on merge.
 - `hunter-shared` pin bumped to v0.3.0 (full commit SHA): FTS5 search
   engine in the shared index (multi-term/phrase/prefix queries, accent
   folding, BM25 ranking, snippets, severity/kind/entity-type/case/date
